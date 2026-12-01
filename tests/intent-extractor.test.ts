@@ -26,7 +26,7 @@ describe('intent-extractor', () => {
 					role: 'assistant',
 					content: [
 						{ type: 'text', text: '好的，我来修复' },
-						{ type: 'toolCall', toolCallId: 'tc_1', name: 'read', arguments: '{}' },
+						{ type: 'toolCall', id: 'tc_1', name: 'read', arguments: '{}' },
 					],
 				}, 'e1'),
 			];
@@ -115,7 +115,7 @@ describe('intent-extractor', () => {
 				wrapMessage({
 					role: 'assistant',
 					content: [
-						{ type: 'toolCall', toolCallId: 'tc_1', name: 'read', arguments: '{}' },
+						{ type: 'toolCall', id: 'tc_1', name: 'read', arguments: '{}' },
 					],
 				}, 'e1'),
 			];

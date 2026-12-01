@@ -26,8 +26,10 @@ export function collectToolPairs(
 		// 收集 assistant 消息中的 toolCall
 		if (msg.role === "assistant" && Array.isArray(msg.content)) {
 			for (const block of msg.content as ContentBlock[]) {
-				if (block.type === "toolCall" && "toolCallId" in block) {
-					const tb = block as { type: "toolCall"; toolCallId: string; name?: string; arguments?: unknown };
+				// pi session entry 的 toolCall 块用 id（pi-ai ToolCall）；toolCallId 只出现在 toolResult 消息上。
+				// 2026-12-01 冒烟实测：此处曾误写 toolCallId → 配对全失 → Phase 2 空转（单测 mock 跟着类型一起错，未拦截）。
+				if (block.type === "toolCall" && "id" in block) {
+					const tb = block as { type: "toolCall"; id: string; name?: string; arguments?: unknown };
 					const argsStr = typeof tb.arguments === "string"
 						? tb.arguments
 						: JSON.stringify(tb.arguments ?? {});
@@ -35,7 +37,7 @@ export function collectToolPairs(
 						? argsStr.slice(0, config.toolCallTruncateChars) + "...[truncated]"
 						: argsStr;
 
-					toolCallMap.set(tb.toolCallId, {
+					toolCallMap.set(tb.id, {
 						name: tb.name ?? "unknown",
 						args: truncated,
 						index: i,

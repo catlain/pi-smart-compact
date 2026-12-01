@@ -75,7 +75,7 @@ export type LLMCaller = (
 export type ContentBlock =
 	| { type: "text"; text: string }
 	| { type: "thinking"; thinking: string }
-	| { type: "toolCall"; toolCallId: string; name?: string; arguments?: unknown }
+	| { type: "toolCall"; id: string; name?: string; arguments?: unknown }
 	| { type: string; [key: string]: unknown };
 
 /** SessionBeforeCompactEvent.preparation 的实际结构（SDK 类型不完整，补充定义） */
