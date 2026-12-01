@@ -51,7 +51,7 @@ export default async function (pi: ExtensionAPI) {
 
 	// ─── /smart-compact-config 命令 ───
 	pi.registerCommand("smart-compact-config", {
-		description: "查看/修改 smart-compact 配置（auto|manual）",
+		description: "查看/修改 smart-compact 配置（on|off）",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
 			const arg = args.trim().toLowerCase();
 			if (arg === "auto" || arg === "on" || arg === "true" || arg === "enable") {
@@ -63,7 +63,7 @@ export default async function (pi: ExtensionAPI) {
 			} else {
 				const config = getSmartCompactConfig();
 				const status = config.enabled ? "✅ 自动接管已开启" : "❌ 自动接管已关闭（仅手动 /smart-compact 触发）";
-				ctx.ui.notify(`${status}\n\n用法:\n  /smart-compact-config auto   — 开启自动\n  /smart-compact-config manual  — 关闭自动`, "info");
+				ctx.ui.notify(`${status}\n\n用法:\n  /smart-compact-config on   — 开启自动接管\n  /smart-compact-config off  — 关闭自动接管（仅手动 /smart-compact 触发）\n  （兼容旧词：auto ≡ on，manual ≡ off）`, "info");
 			}
 		},
 	});

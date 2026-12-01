@@ -45,7 +45,7 @@ describe("smart-compact 命令", () => {
 	});
 
 	describe("/smart-compact-config 命令", () => {
-		it("auto — 开启自动接管", async () => {
+		it("on — 开启自动接管", async () => {
 			const pi = mkPi();
 			await loadExtension(pi);
 			const handler = (pi as any)._commands["smart-compact-config"].handler;
@@ -55,7 +55,7 @@ describe("smart-compact 命令", () => {
 			expect(ctx.ui.notify).toHaveBeenCalled();
 		});
 
-		it("on — 等同 auto", async () => {
+		it("auto — 兼容别名（≡ on）", async () => {
 			const pi = mkPi();
 			await loadExtension(pi);
 			const handler = (pi as any)._commands["smart-compact-config"].handler;
@@ -64,7 +64,7 @@ describe("smart-compact 命令", () => {
 			expect(setSmartCompactConfig).toHaveBeenCalledWith(expect.objectContaining({ enabled: true }));
 		});
 
-		it("manual — 关闭自动接管", async () => {
+		it("off — 关闭自动接管", async () => {
 			const pi = mkPi();
 			await loadExtension(pi);
 			const handler = (pi as any)._commands["smart-compact-config"].handler;
@@ -73,7 +73,7 @@ describe("smart-compact 命令", () => {
 			expect(setSmartCompactConfig).toHaveBeenCalledWith(expect.objectContaining({ enabled: false }));
 		});
 
-		it("off — 等同 manual", async () => {
+		it("manual — 兼容别名（≡ off）", async () => {
 			const pi = mkPi();
 			await loadExtension(pi);
 			const handler = (pi as any)._commands["smart-compact-config"].handler;

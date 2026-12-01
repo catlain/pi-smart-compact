@@ -56,7 +56,7 @@ Compressed context = Intent summary + Kept tool results + File tracking
 pi install git:github.com/catlain/pi-smart-compact
 ```
 
-Restart pi to activate. **Auto-compaction is off by default** — use `/smart-compact-config auto` to enable.
+Restart pi to activate. **Auto-compaction is off by default** — use `/smart-compact-config on` to enable.
 
 > **Prerequisite**: [pi](https://github.com/earendil-works/pi-coding-agent) must be installed.
 
@@ -66,8 +66,8 @@ Restart pi to activate. **Auto-compaction is off by default** — use `/smart-co
 |---------|-------------|
 | `/smart-compact` | Manually trigger two-phase enhanced compaction |
 | `/smart-compact-config` | View current config |
-| `/smart-compact-config auto` | Enable automatic compaction takeover |
-| `/smart-compact-config manual` | Disable auto — only manual `/smart-compact` triggers |
+| `/smart-compact-config on` | Enable automatic compaction takeover |
+| `/smart-compact-config off` | Disable auto — only manual `/smart-compact` triggers |
 
 ## Configuration
 
