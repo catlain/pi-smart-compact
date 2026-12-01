@@ -4,21 +4,23 @@
  * 从消息列表中提取用户+AI 的非工具文本，调用 LLM 生成意图总结。
  */
 
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { SmartCompactConfig, LLMCaller, ContentBlock } from "./types.js";
-import { INTENT_SYSTEM_PROMPT, INTENT_USER_PROMPT } from "./prompts.js";
+import { estimateTokens } from "@pi-atelier/shared-utils";
+import type { SmartCompactConfig, LLMCaller, ContentBlock, SessionEntry } from "./types.js";
+import { INTENT_SYSTEM_PROMPT, INTENT_USER_PROMPT, INTENT_SUMMARY_TOKEN_LIMIT } from "./prompts.js";
 
 /**
- * 从消息列表中提取非工具文本（user 的纯文本 + assistant 的非 toolCall/thinking 文本）
+ * 从切片 entries 中提取非工具文本（user 的纯文本 + assistant 的非 toolCall/thinking 文本）
  */
 export function extractNonToolText(
-	messages: AgentMessage[],
+	entries: SessionEntry[],
 	config: SmartCompactConfig,
 ): string {
 	const parts: string[] = [];
 
-	for (const msg of messages) {
+	for (const entry of entries) {
+		if (entry.type !== "message") continue;
+		const msg = entry.message;
 		if (msg.role === "user") {
 			const text = extractTextFromContent(msg.content);
 			if (text) parts.push(`[用户]: ${text}`);
@@ -72,7 +74,39 @@ function extractTextFromContent(content: unknown): string {
 }
 
 /**
- * 调用 LLM 生成意图总结
+ * 生成后截断兜底（design D2「超限由 prompt 约束 + 生成后估算截断兜底」）。
+ *
+ * 估算口径：复用 shared-utils 全生态统一 token 估算器 estimateTokens
+ * （4 字符 ≈ 1 token，向上取整），不另起字符数粗估。
+ * 截断策略：优先在句/段边界（句末标点/换行）截断，预算内无边界时硬截断兜底；
+ * 发生截断时 console.warn 留痕。
+ */
+export function truncateSummary(text: string): { summary: string; truncated: boolean } {
+	if (estimateTokens(text) <= INTENT_SUMMARY_TOKEN_LIMIT) {
+		return { summary: text, truncated: false };
+	}
+	// 字符预算换算：estimateTokens = ceil(chars / 4)，chars ≤ limit*4 时 tokens ≤ limit
+	const maxChars = INTENT_SUMMARY_TOKEN_LIMIT * 4;
+	const head = text.slice(0, maxChars);
+	// 预算内最后一个句末标点（中英文）或换行，取不到则硬截断
+	const boundary = Math.max(
+		head.lastIndexOf("\n"),
+		head.lastIndexOf("。"),
+		head.lastIndexOf("."),
+		head.lastIndexOf("！"),
+		head.lastIndexOf("!"),
+		head.lastIndexOf("？"),
+		head.lastIndexOf("?"),
+	);
+	const cut = boundary >= 0 ? boundary + 1 : maxChars;
+	console.warn(
+		`[smart-compact] 意图总结超限（估算 ${estimateTokens(text)} tokens > 上限 ${INTENT_SUMMARY_TOKEN_LIMIT}），已截断至 ${estimateTokens(text.slice(0, cut))} tokens`,
+	);
+	return { summary: text.slice(0, cut), truncated: true };
+}
+
+/**
+ * 调用 LLM 生成意图总结（生成后按 INTENT_SUMMARY_TOKEN_LIMIT 估算截断兜底）
  */
 export async function summarizeIntent(
 	conversation: string,
@@ -82,8 +116,9 @@ export async function summarizeIntent(
 ): Promise<string> {
 	const userPrompt = INTENT_USER_PROMPT
 		.replace("{previousSummary}", previousSummary ?? "(无)")
-		.replace("{conversation}", conversation);
+		.replace("{conversation}", conversation)
+		.replace("{tokenLimit}", String(INTENT_SUMMARY_TOKEN_LIMIT));
 
 	const result = await callLLM(INTENT_SYSTEM_PROMPT, userPrompt, signal);
-	return result.trim();
+	return truncateSummary(result.trim()).summary;
 }

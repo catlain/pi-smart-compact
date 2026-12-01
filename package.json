@@ -13,7 +13,7 @@
 		]
 	},
 	"dependencies": {
-		"@pi-atelier/shared-utils": "^1.4.0"
+		"@pi-atelier/shared-utils": "^1.7.0"
 	},
 	"peerDependencies": {
 		"@earendil-works/pi-coding-agent": ">=1.0.0",

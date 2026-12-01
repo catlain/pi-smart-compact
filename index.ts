@@ -12,15 +12,20 @@ import type {
 	ExtensionCommandContext,
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
+import { getLatestCompactionEntry } from "@earendil-works/pi-coding-agent";
 import { extractNonToolText, summarizeIntent } from "./intent-extractor.js";
 import { collectToolPairs, filterTools } from "./tool-filter.js";
+import { sliceAfterLatestCompaction } from "./slice.js";
+import { computeInheritedFileLists, readInheritedFileLists } from "./file-inheritance.js";
+import { resolveManifestSessionId, loadEvictedToolCallIds } from "./manifest.js";
+import { TAIL_TRANSITION_TEXT } from "./prompts.js";
 import {
 	getSmartCompactConfig,
 	setSmartCompactConfig,
 	migrateLegacyConfig,
 } from "./config.js";
 import { createLLMCaller } from "@pi-atelier/shared-utils/llm";
-import type { PreparationData } from "./types.js";
+import type { PreparationData, SessionEntry } from "./types.js";
 import { LOG_PREVIEW_LENGTH } from "./types.js";
 
 export default async function (pi: ExtensionAPI) {
@@ -75,24 +80,29 @@ export default async function (pi: ExtensionAPI) {
 
 		const { preparation, signal } = event;
 		const prep = preparation as unknown as PreparationData;
-		const messagesToSummarize = prep.messagesToSummarize ?? [];
-		const previousSummary: string | undefined = prep.previousSummary;
+
+		// Phase 1/2 共用输入：上次 compaction entry 之后到分支结尾的全部 entries（D1/D2 切片）
+		const branchEntries = (event.branchEntries ?? []) as SessionEntry[];
+		const slicedEntries = sliceAfterLatestCompaction(branchEntries);
+		// 切片已定位的上次 compaction entry：凝结输入（summary 顶层字段）+ D5 双字段继承源
+		const prevCompaction = getLatestCompactionEntry(branchEntries);
+		const previousSummary: string | undefined = prevCompaction?.summary;
 		const firstKeptEntryId: string = prep.firstKeptEntryId;
 		const tokensBefore: number = prep.tokensBefore ?? 0;
 
-		if (messagesToSummarize.length === 0) {
+		if (slicedEntries.length === 0) {
 			console.log("[smart-compact] 没有需要摘要的消息，跳过");
 			return {};
 		}
 
-		console.log(`[smart-compact] 接管: ${messagesToSummarize.length} 条消息`);
+		console.log(`[smart-compact] 接管: ${slicedEntries.length} 条 entries`);
 
 		try {
 			const callLLM = createLLMCaller(ctx, config.intentModel, { label: "[smart-compact]" });
 
 			// ─── Phase 1: 意图总结 ───
 			console.log("[smart-compact] Phase 1: 提取意图...");
-			const nonToolText = extractNonToolText(messagesToSummarize, config);
+			const nonToolText = extractNonToolText(slicedEntries, config);
 
 			let intent: string;
 			if (nonToolText.trim().length === 0) {
@@ -102,9 +112,12 @@ export default async function (pi: ExtensionAPI) {
 			}
 			console.log(`[smart-compact] 意图: ${intent.slice(0, LOG_PREVIEW_LENGTH)}...`);
 
-			// ─── Phase 2: 工具去留判断 ───
+			// Phase 2: 工具去留判断（D4：提取阶段过滤淘汰集合，fail-open）
 			console.log("[smart-compact] Phase 2: 工具去留...");
-			const toolPairs = collectToolPairs(messagesToSummarize, config);
+			const evictedToolCallIds = loadEvictedToolCallIds(resolveManifestSessionId(ctx));
+			const toolPairs = collectToolPairs(slicedEntries, config).filter(
+				(p) => !evictedToolCallIds.has(p.toolCallId),
+			);
 			console.log(`[smart-compact] 收集到 ${toolPairs.length} 个工具调用`);
 
 			let verdicts: Map<string, boolean>;
@@ -134,18 +147,21 @@ export default async function (pi: ExtensionAPI) {
 				}
 			}
 
-			// 文件操作信息
-			const readFiles: string[] = prep.fileOps?.read
-				? Array.from(prep.fileOps.read)
-				: [];
-			const modifiedFiles: string[] = prep.fileOps?.edited
-				? Array.from(prep.fileOps.edited)
-				: [];
+			// readFiles / modifiedFiles 双字段继承接管（D5）：从切片已定位的上次 compaction
+			// entry 读继承段，与本次 fileOps 合并——分区语义对齐内置 computeFileLists
+			// （被改过的文件只进 modifiedFiles），继承段在前、去重、不排序（保留激活序）
+			const inheritedFiles = readInheritedFileLists(prevCompaction);
+			const mergedFiles = computeInheritedFileLists(inheritedFiles, prep.fileOps);
+			const readFiles = mergedFiles.readFiles;
+			const modifiedFiles = mergedFiles.modifiedFiles;
 			if (readFiles.length > 0 || modifiedFiles.length > 0) {
 				summary += "\n\n## Files Tracked\n";
 				if (readFiles.length > 0) summary += `Read: ${readFiles.join(", ")}\n`;
 				if (modifiedFiles.length > 0) summary += `Modified: ${modifiedFiles.join(", ")}\n`;
 			}
+
+			// 末尾固定过渡语（D1 决定 #5）：上为全局摘要、下为最近原始消息
+			summary += `\n\n${TAIL_TRANSITION_TEXT}`;
 
 			console.log("[smart-compact] 完成");
 

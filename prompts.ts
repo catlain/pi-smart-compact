@@ -4,12 +4,27 @@
 
 // ─── Phase 1: 意图总结 ───
 
-export const INTENT_SYSTEM_PROMPT = `You are a conversation analyst. Your job is to read a conversation between a user and an AI coding assistant, and produce a concise structured summary of what's being worked on.
+/**
+ * Phase 1 输出 token 上限（design D1：默认 1000 tokens，实施期可调）。
+ * 双重约束：作为 prompt 内的输出约束值传入（prompt 约束）+
+ * summarizeIntent 生成后按本值估算截断兜底（intent-extractor.ts truncateSummary）。
+ */
+export const INTENT_SUMMARY_TOKEN_LIMIT = 1000;
+
+/**
+ * summary 末尾的固定过渡语（design D1 决定 #5）。
+ * pi 在 compaction entry 正文后紧接着拼接尾巴消息，此段告知模型：
+ * 上方为全局摘要、下方为最近原始消息，冲突以原文为准。
+ */
+export const TAIL_TRANSITION_TEXT = `以下是最新的 message：
+上方为会话全局摘要（凝结自此前全部历史），下方为压缩后保留的最近原始消息；两者冲突时，以原始消息为准。`;
+
+export const INTENT_SYSTEM_PROMPT = `You are a conversation analyst. Your job is to condense an entire session between a user and an AI coding assistant into a structured summary: what the session is about overall, plus the latest state as of the end (what was just completed, what comes next).
 
 Output format (markdown):
 
 ## Intent
-1-3 sentences describing what the user is trying to accomplish right now.
+1-3 sentences describing what the user is trying to accomplish overall.
 
 ## Key Decisions
 Important decisions made so far (with reasons).
@@ -18,6 +33,7 @@ Important decisions made so far (with reasons).
 - ✅ Done: what's already completed
 - 🔄 In Progress: what's currently being worked on
 - ⏳ Pending: what remains to be done
+- The latest state at the end of the conversation MUST be reflected here.
 
 ## Critical Context
 File paths, function names, error messages, or other details needed to continue the work.
@@ -28,15 +44,19 @@ Rules:
 - Focus on what matters for continuing the work
 - Write in the same language as the user's messages`;
 
-export const INTENT_USER_PROMPT = `Analyze the following conversation and produce a structured summary.
+export const INTENT_USER_PROMPT = `Analyze the whole session below and produce a condensed structured summary.
 
 <previous-summary>
 {previousSummary}
 </previous-summary>
 
+If a previous summary is provided above, your output is a CONDENSED REPLACEMENT of it — NOT an append: fold what it already covers into the sections above in condensed form; never copy it verbatim or repeat it as a separate block. If it is "(无)", there is no earlier compaction — ignore that section.
+
 <conversation>
 {conversation}
-</conversation>`;
+</conversation>
+
+Keep the summary under {tokenLimit} tokens.`;
 
 // ─── Phase 2: 工具去留判断 ───
 

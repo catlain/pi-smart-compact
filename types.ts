@@ -6,6 +6,9 @@
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
+// SDK session entry 类型（branchEntries 切片/压缩 entry 继承用，SDK 1.5.2+）
+export type { SessionEntry, CompactionEntry } from "@earendil-works/pi-coding-agent";
+
 /** 扩展配置 */
 export interface SmartCompactConfig {
 	/** 是否自动接管 pi 的 compaction（默认 false，手动 /smart-compact 触发） */
@@ -84,6 +87,7 @@ export interface PreparationData {
 	fileOps?: {
 		read?: Set<string>;
 		edited?: Set<string>;
+		written?: Set<string>;
 	};
 }
 

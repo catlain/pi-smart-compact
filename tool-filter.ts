@@ -4,23 +4,24 @@
  * 收集消息中所有 toolCall+toolResult 对，基于意图判断哪些需要保留。
  */
 
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
-import type { SmartCompactConfig, ToolPair, ToolVerdict, LLMCaller, ContentBlock } from "./types.js";
+import type { SmartCompactConfig, ToolPair, ToolVerdict, LLMCaller, ContentBlock, SessionEntry } from "./types.js";
 import { PREVIEW_LENGTH } from "./types.js";
 import { FILTER_SYSTEM_PROMPT, FILTER_USER_PROMPT } from "./prompts.js";
 
 /**
- * 从消息列表中收集所有 toolCall+toolResult 对
+ * 从切片 entries 中收集所有 toolCall+toolResult 对
  */
 export function collectToolPairs(
-	messages: AgentMessage[],
+	entries: SessionEntry[],
 	config: SmartCompactConfig,
 ): ToolPair[] {
 	const pairs: ToolPair[] = [];
 	const toolCallMap = new Map<string, { name: string; args: string; index: number }>();
 
-	for (let i = 0; i < messages.length; i++) {
-		const msg = messages[i];
+	for (let i = 0; i < entries.length; i++) {
+		const entry = entries[i];
+		if (entry.type !== "message") continue;
+		const msg = entry.message;
 
 		// 收集 assistant 消息中的 toolCall
 		if (msg.role === "assistant" && Array.isArray(msg.content)) {
@@ -68,8 +69,8 @@ export function collectToolPairs(
 /**
  * 提取 toolResult 的文本内容
  */
-function extractToolResultText(msg: AgentMessage, config: SmartCompactConfig): string {
-	const content = (msg as { content?: unknown }).content;
+function extractToolResultText(message: { content?: unknown }, config: SmartCompactConfig): string {
+	const content = (message as { content?: unknown }).content;
 	let text = "";
 
 	if (typeof content === "string") {
@@ -128,9 +129,70 @@ export function parseVerdicts(raw: string): ToolVerdict[] {
 			reason: String(v["reason"] ?? ""),
 		}));
 	} catch {
-		// 解析失败 → 全部保留（保守策略）
+		// 解析失败 → 返回空数组（零有效 verdict，由 filterBatch 触发重试/整体回退，design D3）
 		return [];
 	}
+}
+
+/**
+ * 单批次判定（design D3 失败模式）：
+ * 「非空输入却零有效 verdict」（LLM 返回垃圾）→ 原样重试一次（同输入重发，不改 prompt——
+ * 垃圾多为偶发截断/格式漂移，重试性价比最高）；
+ * 二次仍空 → console.error 带批次上下文（批号/工具数/模型）后 throw，
+ * 交 handler 既有顶层 catch（console.error + return {}）→ pi 内置压缩接管本次压缩。
+ */
+async function filterBatch(
+	batch: ToolPair[],
+	intent: string,
+	config: SmartCompactConfig,
+	callLLM: LLMCaller,
+	signal: AbortSignal | undefined,
+	batchIndex: number,
+): Promise<ToolVerdict[]> {
+	const userPrompt = FILTER_USER_PROMPT
+		.replace("{intent}", intent)
+		.replace("{toolList}", formatToolList(batch));
+	const idMap = new Map(batch.map((p, idx) => [String(idx), p.toolCallId]));
+
+	const call = () => callLLM(FILTER_SYSTEM_PROMPT, userPrompt, signal);
+
+	let raw = await call();
+	let verdicts = parseVerdicts(raw);
+	if (verdicts.length === 0) {
+		// 非空输入却零有效 verdict → 原样重试一次（D3 步骤 ①）
+		raw = await call();
+		verdicts = parseVerdicts(raw);
+		if (verdicts.length === 0) {
+			// 二次仍空 → 整体压缩失败（D3 步骤 ②）：留痕后 throw，交 handler 顶层 catch 回退内置压缩
+			const model = config.filterModel || "(session 默认模型)";
+			console.error(
+				`[smart-compact] Phase 2 判定批次 #${batchIndex} 二次零有效 verdict（工具数=${batch.length}，模型=${model}），整体回退 pi 内置压缩`,
+			);
+			throw new Error(
+				`Phase 2 判定批次 #${batchIndex} 二次零有效 verdict（工具数=${batch.length}）`,
+			);
+		}
+	}
+
+	// 将本地索引映射回原始 toolCallId
+	const mapped: ToolVerdict[] = verdicts.map((v) => ({
+		...v,
+		toolCallId: idMap.get(v.toolCallId) ?? v.toolCallId,
+	}));
+
+	// LLM 正常返回但漏报个别 toolCallId → 保守保留（D3 收窄后的兑底分支：
+	// 批次已有有效 verdict 说明判定大体成功，个别遗漏全删不合适；
+	// 「整批零 verdict」已在上方 throw，不再进入此分支）
+	for (const p of batch) {
+		if (!mapped.some((v) => v.toolCallId === p.toolCallId)) {
+			mapped.push({
+				toolCallId: p.toolCallId,
+				keep: true,
+				reason: "LLM 未返回判断，保守保留",
+			});
+		}
+	}
+	return mapped;
 }
 
 /**
@@ -147,39 +209,14 @@ export async function filterTools(
 
 	const allVerdicts: ToolVerdict[] = [];
 	const batchSize = config.filterBatchSize;
+	let batchIndex = 0;
 
 	for (let i = 0; i < pairs.length; i += batchSize) {
 		const batch = pairs.slice(i, i + batchSize);
-		const toolList = formatToolList(batch);
-		const idMap = new Map(batch.map((p, idx) => [String(idx), p.toolCallId]));
-
-		const userPrompt = FILTER_USER_PROMPT
-			.replace("{intent}", intent)
-			.replace("{toolList}", toolList);
-
-		const raw = await callLLM(FILTER_SYSTEM_PROMPT, userPrompt, signal);
-		const verdicts = parseVerdicts(raw);
-
-		// 将本地索引映射回原始 toolCallId
-		for (const v of verdicts) {
-			// LLM 可能用原始 toolCallId 或本地索引
-			const resolvedId = idMap.get(v.toolCallId) ?? v.toolCallId;
-			allVerdicts.push({
-				...v,
-				toolCallId: resolvedId,
-			});
-		}
-
-		// 没有返回 verdict 的工具 → 保守保留
-		for (const p of batch) {
-			if (!allVerdicts.some((v) => v.toolCallId === p.toolCallId)) {
-				allVerdicts.push({
-					toolCallId: p.toolCallId,
-					keep: true,
-					reason: "LLM 未返回判断，保守保留",
-				});
-			}
-		}
+		allVerdicts.push(
+			...(await filterBatch(batch, intent, config, callLLM, signal, batchIndex)),
+		);
+		batchIndex++;
 	}
 
 	return allVerdicts;
