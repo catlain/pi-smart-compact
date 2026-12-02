@@ -95,3 +95,21 @@ export interface PreparationData {
 export const MIN_TAIL_TEXT_LENGTH = 100;
 export const LOG_PREVIEW_LENGTH = 100;
 export const PREVIEW_LENGTH = 300;
+
+/** 切点来源（1.6 details.cutPointSource）：retention=保留集非空 / last-user=最后 user 消息 / slice-head=切片首 entry 兜底 */
+export type CutPointSource = "retention" | "last-user" | "slice-head";
+
+/** CompactionResult.details 形状（1.6：文件追踪 + 切点来源 + 保留/淘汰幸存者清单） */
+export interface SmartCompactDetails {
+	readFiles: string[];
+	modifiedFiles: string[];
+	/** keep 幸存者数（恒等式 keptTools === retainedToolCallIds.length） */
+	keptTools: number;
+	totalTools: number;
+	/** 切点来源 */
+	cutPointSource: CutPointSource;
+	/** keep 幸存者 toolCallId 清单 */
+	retainedToolCallIds: string[];
+	/** drop 幸存者 toolCallId 清单 */
+	droppedToolCallIds: string[];
+}

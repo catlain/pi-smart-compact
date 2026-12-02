@@ -72,4 +72,5 @@ export const MOCK_LLM = {
 export const MOCK_MANIFEST = {
 	resolveManifestSessionId: vi.fn(() => ""),
 	loadEvictedToolCallIds: vi.fn(() => new Set<string>()),
+	mergeRetentionReset: vi.fn(),
 };

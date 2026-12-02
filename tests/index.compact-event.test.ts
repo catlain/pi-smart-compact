@@ -9,8 +9,9 @@ vi.mock("../intent-extractor.js", () => ({
 }));
 vi.mock("../tool-filter.js", () => ({
 	collectToolPairs: vi.fn(() => [
-		{ toolCallId: "tc1", toolName: "read", argsSummary: "file.ts", resultText: "content" },
-		{ toolCallId: "tc2", toolName: "bash", argsSummary: "ls", resultText: "output" },
+		// messageIndex = toolCall 所在 entry 的切片下标；默认 0 适配单条切片 [e1] 的用例
+		{ toolCallId: "tc1", toolName: "read", argsSummary: "file.ts", resultText: "content", messageIndex: 0 },
+		{ toolCallId: "tc2", toolName: "bash", argsSummary: "ls", resultText: "output", messageIndex: 0 },
 	]),
 	filterTools: vi.fn(async () => [
 		{ toolCallId: "tc1", keep: true },
@@ -28,10 +29,12 @@ vi.mock("@pi-atelier/shared-utils/llm", () => ({
 vi.mock("../manifest.js", () => ({
 	resolveManifestSessionId: vi.fn(() => ""),
 	loadEvictedToolCallIds: vi.fn(() => new Set<string>()),
+	mergeRetentionReset: vi.fn(),
 }));
 
 import { getSmartCompactConfig } from "../config.js";
 import { extractNonToolText, summarizeIntent } from "../intent-extractor.js";
+import { collectToolPairs } from "../tool-filter.js";
 import { TAIL_TRANSITION_TEXT } from "../prompts.js";
 import { mkCtx, mkPi, loadExtension, mkEntry, mkCompaction, ENABLED_CONFIG, MOCK_INTENT_EXTRACTOR, MOCK_TOOL_FILTER, MOCK_CONFIG, MOCK_LLM, MOCK_MANIFEST } from "./test-utils.js";
 
@@ -64,14 +67,22 @@ describe("session_before_compact 事件 — Phase 1", () => {
 		const pi = mkPi();
 		await loadExtension(pi);
 		const handler = (pi as any)._handlers["session_before_compact"];
+		// 重设：tc1 在切片下标 1（e2）、tc2 在下标 2——与 branchEntries 对齐（切点分支①）；
+		// 用 Once 防止持久 mockReturnValue 泄漏进后续用例（切片长度不匹配 → entries[mi] 越界）
+		vi.mocked(collectToolPairs).mockReturnValueOnce([
+			{ toolCallId: "tc1", toolName: "read", argsSummary: "file.ts", resultText: "content", messageIndex: 1 },
+			{ toolCallId: "tc2", toolName: "bash", argsSummary: "ls", resultText: "output", messageIndex: 2 },
+		]);
 		const result = await handler({
 			preparation: {
 				messagesToSummarize: [{ role: "user", content: "hello" }],
 				tokensBefore: 5000,
-				firstKeptEntryId: "entry1",
-				fileOps: { read: new Set(["a.ts"]), edited: new Set(["b.ts"]) },
 			},
-			branchEntries: [mkEntry("e1", { role: "user", content: "hello" })],
+			branchEntries: [
+				mkEntry("e1", { role: "user", content: "hello" }),
+				mkEntry("e2", { role: "assistant", content: [{ type: "toolCall", id: "tc1", name: "read", arguments: { path: "a.ts" } }] }),
+				mkEntry("e3", { role: "toolResult", toolCallId: "tc1", content: "file body" }),
+			],
 			signal: undefined,
 		}, mkCtx());
 
@@ -83,15 +94,17 @@ describe("session_before_compact 事件 — Phase 1", () => {
 		// 3.3：无旧 summary 时凝结输入为 undefined
 		expect(summarizeIntent).toHaveBeenCalledWith(expect.anything(), undefined, expect.anything(), undefined);
 		expect(result.compaction).toBeDefined();
-		// 3.8 回归：firstKeptEntryId 透传 prep.firstKeptEntryId（D7）
-		expect(result.compaction.firstKeptEntryId).toBe("entry1");
+		// D1：切点 = 保留集最早 messageIndex 所在 entry（不再透传 prep.firstKeptEntryId）
+		expect(result.compaction.firstKeptEntryId).toBe("e2");
 		expect(result.compaction.summary).toContain("user wants to understand foo");
-		expect(result.compaction.summary).toContain("Retained Tool Results");
+		// D1：保留集不再内联进 summary（Retained Tool Results 段已删除）
+		expect(result.compaction.summary).not.toContain("Retained Tool Results");
 		expect(result.compaction.summary).toContain("Files Tracked");
 		// 3.3：过渡语拼在 summary 末尾
 		expect(result.compaction.summary.endsWith(TAIL_TRANSITION_TEXT)).toBe(true);
+		// D1：fileOps 由 extractFileOps 遍历切片自算（tc1 read a.ts → readFiles；不读 prep.fileOps）
 		expect(result.compaction.details.readFiles).toEqual(["a.ts"]);
-		expect(result.compaction.details.modifiedFiles).toEqual(["b.ts"]);
+		expect(result.compaction.details.modifiedFiles).toEqual([]);
 		expect(result.compaction.details.keptTools).toBe(1);
 		expect(result.compaction.details.totalTools).toBe(2);
 	});

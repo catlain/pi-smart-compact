@@ -13,6 +13,7 @@ vi.mock("@pi-atelier/shared-utils/llm", () => ({
 vi.mock("../manifest.js", () => ({
 	resolveManifestSessionId: vi.fn(() => ""),
 	loadEvictedToolCallIds: vi.fn(() => new Set<string>()),
+	mergeRetentionReset: vi.fn(),
 }));
 
 import { setSmartCompactConfig } from "../config.js";

@@ -10,8 +10,9 @@ vi.mock("../intent-extractor.js", () => ({
 }));
 vi.mock("../tool-filter.js", () => ({
 	collectToolPairs: vi.fn(() => [
-		{ toolCallId: "tc1", toolName: "read", args: "{}", result: "r1" },
-		{ toolCallId: "tc2", toolName: "bash", args: "{}", result: "r2" },
+		// 兜底形态补 messageIndex（新切点推导依赖产物字段；各用例实际显式重设覆盖它）
+		{ toolCallId: "tc1", toolName: "read", args: "{}", result: "r1", messageIndex: 0 },
+		{ toolCallId: "tc2", toolName: "bash", args: "{}", result: "r2", messageIndex: 0 },
 	]),
 	filterTools: vi.fn((pairs: any[]) => pairs.map((p) => ({ ...p, keep: true }))),
 }));
@@ -26,6 +27,7 @@ vi.mock("@pi-atelier/shared-utils/llm", () => ({
 vi.mock("../manifest.js", () => ({
 	resolveManifestSessionId: vi.fn(() => ""),
 	loadEvictedToolCallIds: vi.fn(() => new Set<string>()),
+	mergeRetentionReset: vi.fn(),
 }));
 
 import { getSmartCompactConfig } from "../config.js";

@@ -5,7 +5,7 @@
  * 过滤集 = agingDeleted ∪ manuallyDeleted（distilled 为旧机制遗留字段，不纳入）。
  * fail-open：任何读取/解析失败视为空淘汰集合，不重试、不中断压缩。
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { getContextManifestPath } from "@pi-atelier/shared-utils/context-manifest";
 
 /**
@@ -62,4 +62,46 @@ export function loadEvictedToolCallIds(sessionId: string): Set<string> {
 		...agingDeleted.filter((id): id is string => typeof id === "string"),
 		...manuallyDeleted.filter((id): id is string => typeof id === "string"),
 	]);
+}
+
+/**
+ * 保留集写回（读改写通道）：manifest.retentionReset ∪= toolCallIds（去重）。
+ * 整体 parse → 只合并 retentionReset 字段 → 整体 stringify 写回（agingCounts 等
+ * 既有字段原样保留）。缺文件 / 坏 JSON / 顶层非对象 / 写失败 → console.warn 留痕后
+ * 跳过，不阻断压缩（fail-open）。
+ */
+export function mergeRetentionReset(sessionId: string, toolCallIds: string[]): void {
+	if (toolCallIds.length === 0) return;
+
+	let raw: string;
+	try {
+		raw = readFileSync(getContextManifestPath(sessionId), "utf-8");
+	} catch (err) {
+		console.warn(`[smart-compact] retentionReset 写入跳过：manifest 不可读 ${err}`);
+		return;
+	}
+
+	let data: unknown;
+	try {
+		data = JSON.parse(raw);
+	} catch (err) {
+		console.warn(`[smart-compact] retentionReset 写入跳过：manifest 坏 JSON ${err}`);
+		return;
+	}
+	if (typeof data !== "object" || data === null || Array.isArray(data)) {
+		console.warn("[smart-compact] retentionReset 写入跳过：manifest 顶层非对象");
+		return;
+	}
+
+	const record = data as Record<string, unknown>;
+	const existing = Array.isArray(record["retentionReset"])
+		? (record["retentionReset"] as unknown[]).filter((id): id is string => typeof id === "string")
+		: [];
+	record["retentionReset"] = [...new Set([...existing, ...toolCallIds])];
+
+	try {
+		writeFileSync(getContextManifestPath(sessionId), JSON.stringify(record, null, "\t"));
+	} catch (err) {
+		console.warn(`[smart-compact] retentionReset 写入失败 ${err}`);
+	}
 }

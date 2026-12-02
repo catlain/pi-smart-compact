@@ -17,7 +17,11 @@ import { extractNonToolText, summarizeIntent } from "./intent-extractor.js";
 import { collectToolPairs, filterTools } from "./tool-filter.js";
 import { sliceAfterLatestCompaction } from "./slice.js";
 import { computeInheritedFileLists, readInheritedFileLists } from "./file-inheritance.js";
-import { resolveManifestSessionId, loadEvictedToolCallIds } from "./manifest.js";
+import {
+	resolveManifestSessionId,
+	loadEvictedToolCallIds,
+	mergeRetentionReset,
+} from "./manifest.js";
 import { TAIL_TRANSITION_TEXT } from "./prompts.js";
 import {
 	getSmartCompactConfig,
@@ -25,7 +29,9 @@ import {
 	migrateLegacyConfig,
 } from "./config.js";
 import { createLLMCaller } from "@pi-atelier/shared-utils/llm";
-import type { PreparationData, SessionEntry } from "./types.js";
+import { estimateTokens } from "@pi-atelier/shared-utils";
+import type { PreparationData, SessionEntry, SmartCompactDetails } from "./types.js";
+import { deriveCutPoint, extractFileOps } from "./file-ops.js";
 import { LOG_PREVIEW_LENGTH } from "./types.js";
 
 export default async function (pi: ExtensionAPI) {
@@ -87,7 +93,7 @@ export default async function (pi: ExtensionAPI) {
 		// 切片已定位的上次 compaction entry：凝结输入（summary 顶层字段）+ D5 双字段继承源
 		const prevCompaction = getLatestCompactionEntry(branchEntries);
 		const previousSummary: string | undefined = prevCompaction?.summary;
-		const firstKeptEntryId: string = prep.firstKeptEntryId;
+		// 切点 firstKeptEntryId 不再读 prep（D1 三分支）——Phase 3 按保留集/user 兜底/首 entry 自推
 		const tokensBefore: number = prep.tokensBefore ?? 0;
 
 		if (slicedEntries.length === 0) {
@@ -114,7 +120,8 @@ export default async function (pi: ExtensionAPI) {
 
 			// Phase 2: 工具去留判断（D4：提取阶段过滤淘汰集合，fail-open）
 			console.log("[smart-compact] Phase 2: 工具去留...");
-			const evictedToolCallIds = loadEvictedToolCallIds(resolveManifestSessionId(ctx));
+			const manifestSessionId = resolveManifestSessionId(ctx);
+			const evictedToolCallIds = loadEvictedToolCallIds(manifestSessionId);
 			const toolPairs = collectToolPairs(slicedEntries, config).filter(
 				(p) => !evictedToolCallIds.has(p.toolCallId),
 			);
@@ -131,29 +138,35 @@ export default async function (pi: ExtensionAPI) {
 				verdicts = new Map(results.map((v) => [v.toolCallId, v.keep]));
 			}
 
-			const keptCount = toolPairs.filter((p) => verdicts.get(p.toolCallId) !== false).length;
+			const keptPairs = toolPairs.filter((p) => verdicts.get(p.toolCallId) !== false);
+			const keptCount = keptPairs.length;
 			console.log(`[smart-compact] 保留 ${keptCount}/${toolPairs.length} 个工具结果`);
 
 			// ─── Phase 3: 构建压缩结果 ───
-			let summary = intent;
+			// D5：幸存者清单（keptTools === retainedToolCallIds.length 恒等）
+			const retainedToolCallIds = keptPairs.map((p) => p.toolCallId);
+			const droppedToolCallIds = toolPairs.filter((p) => verdicts.get(p.toolCallId) === false).map((p) => p.toolCallId);
 
-			const keptPairs = toolPairs.filter((p) => verdicts.get(p.toolCallId) !== false);
-			if (keptPairs.length > 0) {
-				summary += "\n\n## Retained Tool Results\n";
-				for (const p of keptPairs) {
-					summary += `\n### [${p.toolName}] (${p.toolCallId})\n`;
-					summary += `Args: ${p.argsSummary}\n`;
-					summary += `Result:\n${p.resultText}\n`;
-				}
-			}
+			// 切点推导三分支（D1，不再读 prep.firstKeptEntryId）——规则见 file-ops.ts
+			const { cutIndex, firstKeptEntryId, cutPointSource } = deriveCutPoint(slicedEntries, keptPairs);
+			console.log(
+				`[smart-compact] 切点: 切片 ${slicedEntries.length} 条 entries，切点下标 ${cutIndex}，被总结 ${cutIndex} 条 entry，约 ${estimateTokens(JSON.stringify(slicedEntries.slice(0, cutIndex)))} tokens`,
+			);
 
-			// readFiles / modifiedFiles 双字段继承接管（D5）：从切片已定位的上次 compaction
-			// entry 读继承段，与本次 fileOps 合并——分区语义对齐内置 computeFileLists
-			// （被改过的文件只进 modifiedFiles），继承段在前、去重、不排序（保留激活序）
+			// readFiles / modifiedFiles 双字段继承接管（D5）：继承段取自切片已定位的上次
+			// compaction entry，本次 fileOps 由 extractFileOps 遍历全切片自算（不再读
+			// prep.fileOps）——分区语义对齐内置 computeFileLists（被改过的文件只进
+			// modifiedFiles），继承段在前、去重、不排序（保留激活序）
 			const inheritedFiles = readInheritedFileLists(prevCompaction);
-			const mergedFiles = computeInheritedFileLists(inheritedFiles, prep.fileOps);
+			const mergedFiles = computeInheritedFileLists(inheritedFiles, extractFileOps(slicedEntries));
 			const readFiles = mergedFiles.readFiles;
 			const modifiedFiles = mergedFiles.modifiedFiles;
+
+			// D4：保留集 ∪= 写回 manifest.retentionReset（fail-open，读/写失败仅 warn 不阻断）
+			mergeRetentionReset(manifestSessionId, keptPairs.map((p) => p.toolCallId));
+
+			// summary = 意图总结 + Files Tracked + 过渡语（D1：保留集不再内联进 summary）
+			let summary = intent;
 			if (readFiles.length > 0 || modifiedFiles.length > 0) {
 				summary += "\n\n## Files Tracked\n";
 				if (readFiles.length > 0) summary += `Read: ${readFiles.join(", ")}\n`;
@@ -165,11 +178,15 @@ export default async function (pi: ExtensionAPI) {
 
 			console.log("[smart-compact] 完成");
 
-			const result: CompactionResult = {
-				summary,
-				firstKeptEntryId,
-				tokensBefore,
-				details: { readFiles, modifiedFiles, keptTools: keptCount, totalTools: toolPairs.length },
+			const details: SmartCompactDetails = {
+				readFiles, modifiedFiles,
+				keptTools: retainedToolCallIds.length,
+				totalTools: toolPairs.length,
+				cutPointSource,
+				retainedToolCallIds, droppedToolCallIds,
+			};
+			const result: CompactionResult<SmartCompactDetails> = {
+				summary, firstKeptEntryId, tokensBefore, details,
 			};
 
 			return { compaction: result };
