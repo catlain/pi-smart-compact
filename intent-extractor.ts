@@ -114,10 +114,12 @@ export async function summarizeIntent(
 	callLLM: LLMCaller,
 	signal?: AbortSignal,
 ): Promise<string> {
+	// 模板填充一律函数式替换：replacement 来自上一轮 LLM 摘要与会话文本，须按字面量进入 prompt。
+	// 字符串 replacement 会解释替换记号（$$ / $& / $` / $'），含 $'\r' 等 bash 写法时模板其余部分被注入填充位置。
 	const userPrompt = INTENT_USER_PROMPT
-		.replace("{previousSummary}", previousSummary ?? "(无)")
-		.replace("{conversation}", conversation)
-		.replace("{tokenLimit}", String(INTENT_SUMMARY_TOKEN_LIMIT));
+		.replace("{previousSummary}", () => previousSummary ?? "(无)")
+		.replace("{conversation}", () => conversation)
+		.replace("{tokenLimit}", () => String(INTENT_SUMMARY_TOKEN_LIMIT));
 
 	const result = await callLLM(INTENT_SYSTEM_PROMPT, userPrompt, signal);
 	return truncateSummary(result.trim()).summary;

@@ -151,9 +151,11 @@ async function filterBatch(
 	signal: AbortSignal | undefined,
 	batchIndex: number,
 ): Promise<ToolVerdict[]> {
+	// 模板填充一律函数式替换（同 intent-extractor.ts）：replacement 来自 LLM 抽取的 intent 与工具参数/结果预览，
+	// 字符串 replacement 会解释替换记号（$$ / $& / $` / $'），按字面量进入 prompt 才安全。
 	const userPrompt = FILTER_USER_PROMPT
-		.replace("{intent}", intent)
-		.replace("{toolList}", formatToolList(batch));
+		.replace("{intent}", () => intent)
+		.replace("{toolList}", () => formatToolList(batch));
 	const idMap = new Map(batch.map((p, idx) => [String(idx), p.toolCallId]));
 
 	const call = () => callLLM(FILTER_SYSTEM_PROMPT, userPrompt, signal);
