@@ -31,7 +31,7 @@ export const INTENT_SYSTEM_PROMPT = `You are a conversation analyst. Your job is
 Output format (markdown):
 
 ## Intent
-1-3 sentences describing what the user is trying to accomplish overall.
+1-3 sentences describing what the latest segment is about — the current task, blockers just discovered, and the next step — with earlier history only as one-sentence background.
 
 ## Key Decisions
 Important decisions made so far (with reasons).
