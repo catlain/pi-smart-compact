@@ -1,23 +1,18 @@
 /**
- * 1.7 单元测试：deriveCutPoint 三分支 + extractFileOps（D1/D2/D5，纯函数无模块 mock）
+ * 单元测试：deriveCutPoint 三分支（纯函数无模块 mock）
  *
  * 分支口径（file-ops.ts 真实实现）：
  * ① 保留集非空 → cutIndex = min(keptPairs.messageIndex)，source = "retention"
  * ② 保留集为空   → 切片最后一条 user 消息，source = "last-user"
  * ③ 无 user 消息 → 切片首条 entry 兜底 + console.warn，source = "slice-head"
  *
- * extractFileOps 口径：全切片遍历（不依赖位置，切点之后的 edit 仍被提取）；
- * isError 工具结果按 toolCallId 关联排除；arguments 兼容对象与 JSON 字符串。
+ * D4 补充（任务 5.4）：保护文档 read 对已在 collectToolPairs 批次入口被整体排除
+ * （不产生 verdict、不进保留集），deriveCutPoint 收到的 keptPairs 即「排除后形态」——
+ * 本文件模拟该形态，断言切点不再被切片头部的保护文档读取钉住。
  */
 import { describe, expect, it, vi } from "vitest";
-import { deriveCutPoint, extractFileOps } from "../file-ops.js";
+import { deriveCutPoint } from "../file-ops.js";
 import type { SessionEntry, ToolPair } from "../types.js";
-
-/** fileOps 两层可选（PreparationData.fileOps? 内属性亦可选）——测试统一收窄为必选形态 */
-type FileOps = { read: Set<string>; edited: Set<string>; written: Set<string> };
-function extract(entries: unknown[]): FileOps {
-	return extractFileOps(entries as SessionEntry[]) as FileOps;
-}
 
 /** 构造最小 message entry fixture（SDK SessionEntry 宽松形态） */
 function mkEntry(id: string, message: Record<string, unknown>): any {
@@ -98,65 +93,36 @@ describe("deriveCutPoint — 三分支（D1，不读 prep.firstKeptEntryId）", 
 	});
 });
 
-describe("extractFileOps — D2/D5 文件追踪", () => {
-	it("read/edit/write 各入对应集合；非目标工具不收集", () => {
-		const entries = [
-			userEntry("e0"),
-			assistantToolCallEntry("e1", "tc1", "read", { path: "a.ts" }),
-			assistantToolCallEntry("e2", "tc2", "edit", { path: "b.ts" }),
-			assistantToolCallEntry("e3", "tc3", "write", { path: "c.ts" }),
-			assistantToolCallEntry("e4", "tc4", "bash", { path: "d.sh" }),
-		];
-		const ops = extract(entries);
-		expect([...ops.read]).toEqual(["a.ts"]);
-		expect([...ops.edited]).toEqual(["b.ts"]);
-		expect([...ops.written]).toEqual(["c.ts"]);
-	});
+describe("deriveCutPoint — 保护文档排除后的保留集形态（D4）", () => {
+	const PROTECTED_SKILL = "C:/Users/Administrator/.pi/agent/skills/code-graph/SKILL.md";
 
-	it("isError 工具结果按 toolCallId 关联排除；正常结果计入", () => {
+	it("保护文档读取在切片头部、普通工具在后：切点钉到保留的普通工具 entry，不再钉保护文档读取", () => {
+		// collectToolPairs 已把保护文档对整体排除（无 verdict、不进保留集），
+		// keptPairs 只含普通工具对——deriveCutPoint 收到的即「排除后形态」
 		const entries = [
-			userEntry("e0"),
-			assistantToolCallEntry("e1", "tcErr", "read", { path: "err.ts" }),
-			toolResultEntry("e2", "tcErr", true),
-			assistantToolCallEntry("e3", "tcOk", "read", { path: "ok.ts" }),
-			toolResultEntry("e4", "tcOk", false),
-		];
-		const ops = extract(entries);
-		expect([...ops.read]).toEqual(["ok.ts"]);
-		expect(ops.read.has("err.ts")).toBe(false);
-	});
-
-	it("arguments 为 JSON 字符串时解析提取 path", () => {
-		const entries = [
-			userEntry("e0"),
-			assistantToolCallEntry("e1", "tc1", "read", JSON.stringify({ path: "s.ts" })),
-		];
-		const ops = extract(entries);
-		expect([...ops.read]).toEqual(["s.ts"]);
-	});
-
-	it("无 path / 空 path 参数跳过", () => {
-		const entries = [
-			userEntry("e0"),
-			assistantToolCallEntry("e1", "tc1", "read", {}),
-			assistantToolCallEntry("e2", "tc2", "read", { path: "" }),
-			assistantToolCallEntry("e3", "tc3", "read", "not-json{{{"),
-		];
-		const ops = extract(entries);
-		expect(ops.read.size).toBe(0);
-	});
-
-	it("edit 落在假设切点之后仍被提取（全切片遍历，不依赖位置）", () => {
-		const entries = [
-			userEntry("e0"),
-			assistantToolCallEntry("e1", "tc1", "read", { path: "a.ts" }),
-			toolResultEntry("e2", "tc1"),
+			assistantToolCallEntry("e1", "tc-skill", "read", { path: PROTECTED_SKILL }),
+			toolResultEntry("e2", "tc-skill"),
 			userEntry("e3"),
-			assistantToolCallEntry("e4", "tc2", "edit", { path: "late.ts" }),
-			toolResultEntry("e5", "tc2"),
+			assistantToolCallEntry("e4", "tc-src", "read", { path: "src/a.ts" }),
+			toolResultEntry("e5", "tc-src"),
 		];
-		// 任何假设切点（最后 user=e3 / 保留集最早=e1）之后都有 e4 的 edit
-		const ops = extract(entries);
-		expect([...ops.edited]).toEqual(["late.ts"]);
+		const cp = deriveCutPoint(entries as SessionEntry[], [pair("tc-src", 3)]);
+		expect(cp.cutIndex).toBe(3);
+		expect(cp.firstKeptEntryId).toBe("e4");
+		expect(cp.cutPointSource).toBe("retention");
+	});
+
+	it("全部工具均为保护文档读取（排除后保留集为空）：回落 last-user 分支，头部保护文档读取不钉切点", () => {
+		const entries = [
+			assistantToolCallEntry("e1", "tc-skill", "read", { path: PROTECTED_SKILL }),
+			toolResultEntry("e2", "tc-skill"),
+			userEntry("e3"),
+			assistantToolCallEntry("e4", "tc-design", "read", { path: "openspec/changes/foo/design.md" }),
+			toolResultEntry("e5", "tc-design"),
+		];
+		const cp = deriveCutPoint(entries as SessionEntry[], []);
+		expect(cp.cutIndex).toBe(2);
+		expect(cp.firstKeptEntryId).toBe("e3");
+		expect(cp.cutPointSource).toBe("last-user");
 	});
 });

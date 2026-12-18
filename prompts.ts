@@ -14,10 +14,11 @@ export const INTENT_SUMMARY_TOKEN_LIMIT = 1000;
 /**
  * summary 末尾的固定过渡语（design D1 决定 #5）。
  * pi 在 compaction entry 正文后紧接着拼接尾巴消息，此段告知模型：
- * 上方为全局摘要、下方为最近原始消息，冲突以原文为准。
+ * 上方为全局摘要、下方为最近原始消息，冲突以原文为准；
+ * 末句指引用 session_analyze 查历史文件操作（动作名与 pi-session-analyzer 现有一致）。
  */
 export const TAIL_TRANSITION_TEXT = `以下是最新的 message：
-上方为会话全局摘要（凝结自此前全部历史），下方为压缩后保留的最近原始消息；两者冲突时，以原始消息为准。`;
+上方为会话全局摘要（凝结自此前全部历史），下方为压缩后保留的最近原始消息；两者冲突时，以原始消息为准。本会话此前读过/改过哪些文件未记录在摘要中；需要时用会话分析工具查——改过的用 \`takeover\`，读过的用 \`entries\` 配 \`toolName: read\`。`;
 
 export const INTENT_SYSTEM_PROMPT = `You are a conversation analyst. Your job is to condense an entire session between a user and an AI coding assistant into a structured summary: what the session is about overall, plus the latest state as of the end (what was just completed, what comes next).
 

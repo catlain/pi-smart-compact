@@ -13,10 +13,9 @@ import type {
 	ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { getLatestCompactionEntry } from "@earendil-works/pi-coding-agent";
-import { extractNonToolText, summarizeIntent } from "./intent-extractor.js";
+import { extractNonToolText, summarizeIntent, truncateSummary, extractIntentFromLegacySummary } from "./intent-extractor.js";
 import { collectToolPairs, filterTools } from "./tool-filter.js";
 import { sliceAfterLatestCompaction } from "./slice.js";
-import { computeInheritedFileLists, readInheritedFileLists } from "./file-inheritance.js";
 import {
 	resolveManifestSessionId,
 	loadEvictedToolCallIds,
@@ -31,8 +30,14 @@ import {
 import { createLLMCaller } from "@pi-atelier/shared-utils/llm";
 import { estimateTokens } from "@pi-atelier/shared-utils";
 import type { PreparationData, SessionEntry, SmartCompactDetails } from "./types.js";
-import { deriveCutPoint, extractFileOps } from "./file-ops.js";
+import { deriveCutPoint } from "./file-ops.js";
 import { LOG_PREVIEW_LENGTH } from "./types.js";
+
+/** 从 compaction entry 的 details 读 intent 字段（意图独立存放；脏类型/空串 → undefined） */
+function readDetailsIntent(entry?: { details?: unknown } | null): string | undefined {
+	const intent = (entry?.details as Record<string, unknown> | undefined)?.intent;
+	return typeof intent === "string" && intent.length > 0 ? intent : undefined;
+}
 
 export default async function (pi: ExtensionAPI) {
 	let forceRun = false;
@@ -90,9 +95,14 @@ export default async function (pi: ExtensionAPI) {
 		// Phase 1/2 共用输入：上次 compaction entry 之后到分支结尾的全部 entries（D1/D2 切片）
 		const branchEntries = (event.branchEntries ?? []) as SessionEntry[];
 		const slicedEntries = sliceAfterLatestCompaction(branchEntries);
-		// 切片已定位的上次 compaction entry：凝结输入（summary 顶层字段）+ D5 双字段继承源
+		// 切片已定位的上次 compaction entry：基线意图来源（details.intent 优先，旧 entry 从 summary 兼容恢复）
 		const prevCompaction = getLatestCompactionEntry(branchEntries);
 		const previousSummary: string | undefined = prevCompaction?.summary;
+		// 基线意图（意图独立存放）：上次 entry 有 details.intent 直接取；旧 entry 无该字段时
+		// 经兼容函数从 summary 恢复（剥清单与过渡语）——不把整份 summary 传进凝结/透传
+		const prevIntent = readDetailsIntent(prevCompaction);
+		const recoveredIntent = previousSummary !== undefined ? extractIntentFromLegacySummary(previousSummary) : undefined;
+		const baselineIntent = prevIntent ?? (recoveredIntent && recoveredIntent.length > 0 ? recoveredIntent : undefined);
 		// 切点 firstKeptEntryId 不再读 prep（D1 三分支）——Phase 3 按保留集/user 兜底/首 entry 自推
 		const tokensBefore: number = prep.tokensBefore ?? 0;
 
@@ -112,9 +122,14 @@ export default async function (pi: ExtensionAPI) {
 
 			let intent: string;
 			if (nonToolText.trim().length === 0) {
-				intent = previousSummary ?? "(无上下文)";
+				// 透传分支：切片无文本 → 意图 = 基线意图（details.intent 或兼容恢复），过同一截断上限；
+				// 不整体透传整份 summary（含清单/过渡语的老形态不原样续传）
+				intent = baselineIntent !== undefined
+					? truncateSummary(baselineIntent).summary
+					: "(无上下文)";
 			} else {
-				intent = await summarizeIntent(nonToolText, previousSummary, callLLM, signal);
+				// 凝结分支：基线意图（非整份 summary）作为上一轮凝结输入传给 LLM
+				intent = await summarizeIntent(nonToolText, baselineIntent, callLLM, signal);
 			}
 			console.log(`[smart-compact] 意图: ${intent.slice(0, LOG_PREVIEW_LENGTH)}...`);
 
@@ -122,10 +137,17 @@ export default async function (pi: ExtensionAPI) {
 			console.log("[smart-compact] Phase 2: 工具去留...");
 			const manifestSessionId = resolveManifestSessionId(ctx);
 			const evictedToolCallIds = loadEvictedToolCallIds(manifestSessionId);
-			const toolPairs = collectToolPairs(slicedEntries, config).filter(
+			const collected = collectToolPairs(slicedEntries, config);
+			// 任务 2.2：保护文档排除数必须在 evicted 过滤之前从返回值取出
+			// （filter 返回新数组会丢数组实例属性；vi.mock 裸数组 → undefined → ?? 0 兑底）
+			const excludedProtectedDocCount = collected.excludedProtectedDocCount ?? 0;
+			const toolPairs = collected.filter(
 				(p) => !evictedToolCallIds.has(p.toolCallId),
 			);
 			console.log(`[smart-compact] 收集到 ${toolPairs.length} 个工具调用`);
+			if (excludedProtectedDocCount > 0) {
+				console.log(`[smart-compact] 排除 ${excludedProtectedDocCount} 个保护文档读取（不进判定批次）`);
+			}
 
 			let verdicts: Map<string, boolean>;
 			if (toolPairs.length === 0) {
@@ -153,37 +175,22 @@ export default async function (pi: ExtensionAPI) {
 				`[smart-compact] 切点: 切片 ${slicedEntries.length} 条 entries，切点下标 ${cutIndex}，被总结 ${cutIndex} 条 entry，约 ${estimateTokens(JSON.stringify(slicedEntries.slice(0, cutIndex)))} tokens`,
 			);
 
-			// readFiles / modifiedFiles 双字段继承接管（D5）：继承段取自切片已定位的上次
-			// compaction entry，本次 fileOps 由 extractFileOps 遍历全切片自算（不再读
-			// prep.fileOps）——分区语义对齐内置 computeFileLists（被改过的文件只进
-			// modifiedFiles），继承段在前、去重、不排序（保留激活序）
-			const inheritedFiles = readInheritedFileLists(prevCompaction);
-			const mergedFiles = computeInheritedFileLists(inheritedFiles, extractFileOps(slicedEntries));
-			const readFiles = mergedFiles.readFiles;
-			const modifiedFiles = mergedFiles.modifiedFiles;
-
 			// D4：保留集 ∪= 写回 manifest.retentionReset（fail-open，读/写失败仅 warn 不阻断）
 			mergeRetentionReset(manifestSessionId, keptPairs.map((p) => p.toolCallId));
 
-			// summary = 意图总结 + Files Tracked + 过渡语（D1：保留集不再内联进 summary）
-			let summary = intent;
-			if (readFiles.length > 0 || modifiedFiles.length > 0) {
-				summary += "\n\n## Files Tracked\n";
-				if (readFiles.length > 0) summary += `Read: ${readFiles.join(", ")}\n`;
-				if (modifiedFiles.length > 0) summary += `Modified: ${modifiedFiles.join(", ")}\n`;
-			}
-
-			// 末尾固定过渡语（D1 决定 #5）：上为全局摘要、下为最近原始消息
-			summary += `\n\n${TAIL_TRANSITION_TEXT}`;
+			// summary = 意图 + 过渡语（意图独立存 details.intent；文件清单不再内联，
+			// 跨压缩继承经基线意图完成）
+			const summary = `${intent}\n\n${TAIL_TRANSITION_TEXT}`;
 
 			console.log("[smart-compact] 完成");
 
 			const details: SmartCompactDetails = {
-				readFiles, modifiedFiles,
+				intent,
 				keptTools: retainedToolCallIds.length,
 				totalTools: toolPairs.length,
 				cutPointSource,
 				retainedToolCallIds, droppedToolCallIds,
+				excludedProtectedDocCount,
 			};
 			const result: CompactionResult<SmartCompactDetails> = {
 				summary, firstKeptEntryId, tokensBefore, details,

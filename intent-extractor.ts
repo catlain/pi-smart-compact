@@ -7,7 +7,7 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { estimateTokens } from "@pi-atelier/shared-utils";
 import type { SmartCompactConfig, LLMCaller, ContentBlock, SessionEntry } from "./types.js";
-import { INTENT_SYSTEM_PROMPT, INTENT_USER_PROMPT, INTENT_SUMMARY_TOKEN_LIMIT } from "./prompts.js";
+import { INTENT_SYSTEM_PROMPT, INTENT_USER_PROMPT, INTENT_SUMMARY_TOKEN_LIMIT, TAIL_TRANSITION_TEXT } from "./prompts.js";
 
 /**
  * 从切片 entries 中提取非工具文本（user 的纯文本 + assistant 的非 toolCall/thinking 文本）
@@ -123,4 +123,35 @@ export async function summarizeIntent(
 
 	const result = await callLLM(INTENT_SYSTEM_PROMPT, userPrompt, signal);
 	return truncateSummary(result.trim()).summary;
+}
+
+/**
+ * 从旧形态 summary 恢复意图（透传分支兼容：上次 compaction entry 无 details.intent 时）。
+ *
+ * 旧形态 summary = 意图 + `## Files Tracked` 清单 + 过渡语；本函数在首个
+ * `## Files Tracked` 标题行处截断、其后全部舍弃，再剥残余过渡语
+ * （TAIL_TRANSITION_TEXT 常量单源引用，不复制文案）。
+ * 两类标记（标题行 / 过渡语）全不命中时返回原文（更老形态，交由调用方整体过截断）。
+ */
+export function extractIntentFromLegacySummary(summary: string): string {
+	// 逐行找首个标题行（行首匹配，行中字符串不误切），取该行起点为截断点
+	let cut = -1;
+	let pos = 0;
+	for (const line of summary.split("\n")) {
+		if (line.startsWith("## Files Tracked")) {
+			cut = pos;
+			break;
+		}
+		pos += line.length + 1;
+	}
+	if (cut < 0) {
+		// 标题未命中——尝试剥残余过渡语
+		const tIdx = summary.indexOf(TAIL_TRANSITION_TEXT);
+		if (tIdx < 0) return summary; // 标记全不命中，返回原文
+		return summary.slice(0, tIdx).trimEnd();
+	}
+	const head = summary.slice(0, cut);
+	// 剥残余过渡语（防御：正常形态过渡语在标题之后，已随截断舍弃）
+	const tIdx = head.indexOf(TAIL_TRANSITION_TEXT);
+	return (tIdx >= 0 ? head.slice(0, tIdx) : head).trimEnd();
 }

@@ -55,6 +55,16 @@ export interface ToolPair {
 	resultText: string;
 	/** 在原始消息列表中的位置（用于排序） */
 	messageIndex: number;
+	/** 参数截断之前提取的原始路径（仅 read 工具且 arguments.path 为非空字符串；其他工具 undefined）——保护文档排除依据（任务 2.1；argsSummary 是截断后序列化串，不能作路径来源） */
+	readPath?: string;
+}
+
+/** collectToolPairs 的返回：工具对数组 + 附带排除计数（数组实例属性形态，
+ *  保持数组下标/长度语义不变以兼容既有消费者与 vi.mock 裸数组——
+ *  mock 未挂属性时消费侧以 undefined 兜底）。 */
+export interface CollectToolPairsResult extends Array<ToolPair> {
+	/** 本次被 isConstitutionalDocPath 排除出判定批次的保护文档读取调用对数 */
+	excludedProtectedDocCount?: number;
 }
 
 /** 工具去留判断结果 */
@@ -84,11 +94,6 @@ export interface PreparationData {
 	previousSummary?: string;
 	firstKeptEntryId: string;
 	tokensBefore: number;
-	fileOps?: {
-		read?: Set<string>;
-		edited?: Set<string>;
-		written?: Set<string>;
-	};
 }
 
 /** 命名常量 */
@@ -99,10 +104,10 @@ export const PREVIEW_LENGTH = 300;
 /** 切点来源（1.6 details.cutPointSource）：retention=保留集非空 / last-user=最后 user 消息 / slice-head=切片首 entry 兜底 */
 export type CutPointSource = "retention" | "last-user" | "slice-head";
 
-/** CompactionResult.details 形状（1.6：文件追踪 + 切点来源 + 保留/淘汰幸存者清单） */
+/** CompactionResult.details 形状（意图独立存放 + 切点来源 + 保留/淘汰幸存者清单） */
 export interface SmartCompactDetails {
-	readFiles: string[];
-	modifiedFiles: string[];
+	/** 本次压缩的意图（截断后的最终文本；跨压缩凝结基线/透传源） */
+	intent: string;
 	/** keep 幸存者数（恒等式 keptTools === retainedToolCallIds.length） */
 	keptTools: number;
 	totalTools: number;
@@ -112,4 +117,6 @@ export interface SmartCompactDetails {
 	retainedToolCallIds: string[];
 	/** drop 幸存者 toolCallId 清单 */
 	droppedToolCallIds: string[];
+	/** 本次被排除的保护文档读取调用对数（任务 2.2，供冒烟与 verify 对账） */
+	excludedProtectedDocCount: number;
 }

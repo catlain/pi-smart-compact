@@ -6,6 +6,10 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 vi.mock("../intent-extractor.js", () => ({
 	extractNonToolText: vi.fn(() => "user asked about foo"),
 	summarizeIntent: vi.fn(async () => "user wants to understand foo"),
+	// D2：透传/基线路径新依赖——截断 mock 为 identity（上限约束由 intent-extractor.passthrough 真实模块测试覆盖）
+	truncateSummary: vi.fn((text: string) => ({ summary: text, truncated: false })),
+	// 旧条目兼容恢复：近似真实行为（首个标记处截断），使「凝结输入 = 恢复意图」断言有意义
+	extractIntentFromLegacySummary: vi.fn((summary: string) => summary.split("## Files Tracked")[0].trimEnd()),
 }));
 vi.mock("../tool-filter.js", () => ({
 	collectToolPairs: vi.fn(() => [
@@ -33,7 +37,7 @@ vi.mock("../manifest.js", () => ({
 }));
 
 import { getSmartCompactConfig } from "../config.js";
-import { extractNonToolText, summarizeIntent } from "../intent-extractor.js";
+import { extractNonToolText, summarizeIntent, extractIntentFromLegacySummary } from "../intent-extractor.js";
 import { collectToolPairs } from "../tool-filter.js";
 import { TAIL_TRANSITION_TEXT } from "../prompts.js";
 import { mkCtx, mkPi, loadExtension, mkEntry, mkCompaction, ENABLED_CONFIG, MOCK_INTENT_EXTRACTOR, MOCK_TOOL_FILTER, MOCK_CONFIG, MOCK_LLM, MOCK_MANIFEST } from "./test-utils.js";
@@ -62,7 +66,7 @@ describe("session_before_compact 事件 — Phase 1", () => {
 		expect(result).toEqual({});
 	});
 
-	it("正常流程 — Phase 1+2 生成 summary", async () => {
+	it("正常流程 — Phase 1+2 生成 summary（意图 + 过渡语，无清单）", async () => {
 		vi.mocked(getSmartCompactConfig).mockReturnValue(ENABLED_CONFIG as any);
 		const pi = mkPi();
 		await loadExtension(pi);
@@ -99,17 +103,21 @@ describe("session_before_compact 事件 — Phase 1", () => {
 		expect(result.compaction.summary).toContain("user wants to understand foo");
 		// D1：保留集不再内联进 summary（Retained Tool Results 段已删除）
 		expect(result.compaction.summary).not.toContain("Retained Tool Results");
-		expect(result.compaction.summary).toContain("Files Tracked");
-		// 3.3：过渡语拼在 summary 末尾
+		// D3：清单不再渲染——split 段数 = 1 即分隔符零次出现（不再累积）
+		expect(result.compaction.summary.split("## Files Tracked")).toHaveLength(1);
+		// 3.3：过渡语（含 takeover / entries 工具指引句）拼在 summary 末尾
 		expect(result.compaction.summary.endsWith(TAIL_TRANSITION_TEXT)).toBe(true);
-		// D1：fileOps 由 extractFileOps 遍历切片自算（tc1 read a.ts → readFiles；不读 prep.fileOps）
-		expect(result.compaction.details.readFiles).toEqual(["a.ts"]);
-		expect(result.compaction.details.modifiedFiles).toEqual([]);
+		expect(TAIL_TRANSITION_TEXT).toContain("takeover");
+		expect(TAIL_TRANSITION_TEXT).toContain("toolName:"); // entries 动作的参数指引（toolName: 与 read 分属两个反引号片段）
+		// D1：意图独立存 details.intent（LLM 产物）；文件清单字段整体删除
+		expect(result.compaction.details.intent).toBe("user wants to understand foo");
+		expect(result.compaction.details).not.toHaveProperty("readFiles");
+		expect(result.compaction.details).not.toHaveProperty("modifiedFiles");
 		expect(result.compaction.details.keptTools).toBe(1);
 		expect(result.compaction.details.totalTools).toBe(2);
 	});
 
-	it("非工具文本为空时使用上次 compaction entry 的 summary", async () => {
+	it("透传分支：切片无纯文本时意图 = 基线意图（details.intent 优先），summary 不含清单", async () => {
 		vi.mocked(getSmartCompactConfig).mockReturnValue(ENABLED_CONFIG as any);
 		vi.mocked(extractNonToolText).mockReturnValue("   ");
 		const pi = mkPi();
@@ -117,15 +125,17 @@ describe("session_before_compact 事件 — Phase 1", () => {
 		const handler = (pi as any)._handlers["session_before_compact"];
 		const result = await handler({
 			preparation: { messagesToSummarize: [{ role: "user", content: "hello" }], tokensBefore: 5000, firstKeptEntryId: "entry1" },
-			branchEntries: [mkCompaction("c0", "之前的总结"), mkEntry("e1", { role: "user", content: "hello" })],
+			branchEntries: [mkCompaction("c0", "之前的总结", { intent: "上轮基线意图" }), mkEntry("e1", { role: "user", content: "hello" })],
 			signal: undefined,
 		}, mkCtx());
 
-		expect(summarizeIntent).not.toHaveBeenCalled();
-		expect(result.compaction.summary).toContain("之前的总结");
+		expect(summarizeIntent).not.toHaveBeenCalled(); // 无文本不调 LLM
+		expect(result.compaction.details.intent).toBe("上轮基线意图"); // 复用基线意图，非整份 summary
+		expect(result.compaction.summary).toBe("上轮基线意图\n\n" + TAIL_TRANSITION_TEXT); // 意图 + 恰一份过渡语
+		expect(result.compaction.summary).not.toContain("## Files Tracked");
 	});
 
-	it("有上次 compaction entry 时凝结输入 = 其 summary 顶层字段", async () => {
+	it("凝结输入 = 上次 entry 的 details.intent（意图独立存放，不再取整份 summary）", async () => {
 		vi.mocked(getSmartCompactConfig).mockReturnValue(ENABLED_CONFIG as any);
 		// 前序用例 mockReturnValue 泄漏（clearAllMocks 不清 implementation），显式重设非空文本确保走 summarizeIntent 分支
 		vi.mocked(extractNonToolText).mockReturnValue("user asked about foo");
@@ -135,11 +145,30 @@ describe("session_before_compact 事件 — Phase 1", () => {
 		const handler = (pi as any)._handlers["session_before_compact"];
 		await handler({
 			preparation: { messagesToSummarize: [{ role: "user", content: "hello" }], tokensBefore: 5000, firstKeptEntryId: "entry1" },
-			branchEntries: [mkCompaction("c0", "旧总结内容"), mkEntry("e1", { role: "user", content: "hello" })],
+			branchEntries: [mkCompaction("c0", "旧总结内容", { intent: "上轮独立意图" }), mkEntry("e1", { role: "user", content: "hello" })],
 			signal: undefined,
 		}, mkCtx());
 
-		expect(summarizeIntent).toHaveBeenCalledWith(expect.anything(), "旧总结内容", expect.anything(), undefined);
+		expect(summarizeIntent).toHaveBeenCalledWith(expect.anything(), "上轮独立意图", expect.anything(), undefined);
+	});
+
+	it("旧条目（无 details.intent）凝结输入 = 兼容恢复的意图（首个 ## Files Tracked 之前，非整份 summary）", async () => {
+		vi.mocked(getSmartCompactConfig).mockReturnValue(ENABLED_CONFIG as any);
+		vi.mocked(extractNonToolText).mockReturnValue("user asked about foo");
+		vi.mocked(summarizeIntent).mockResolvedValue("凝结后的新总结");
+		const pi = mkPi();
+		await loadExtension(pi);
+		const handler = (pi as any)._handlers["session_before_compact"];
+		const legacy = "旧意图文本\n\n## Files Tracked\n- a.ts\n- b.ts";
+		await handler({
+			preparation: { messagesToSummarize: [{ role: "user", content: "hello" }], tokensBefore: 5000, firstKeptEntryId: "entry1" },
+			branchEntries: [mkCompaction("c0", legacy), mkEntry("e1", { role: "user", content: "hello" })],
+			signal: undefined,
+		}, mkCtx());
+
+		// D2 兼容路径：旧 summary 在首个标记处截断（其后全部舍弃）→ 凝结输入 = 恢复的意图
+		expect(extractIntentFromLegacySummary).toHaveBeenCalledWith(legacy);
+		expect(summarizeIntent).toHaveBeenCalledWith(expect.anything(), "旧意图文本", expect.anything(), undefined);
 	});
 
 	it("compaction entry 不混入 Phase 1 输入（切片生效）", async () => {

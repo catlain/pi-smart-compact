@@ -33,9 +33,11 @@ export function mkEntry(id: string, message: unknown): any {
 	return { type: "message", id, parentId: null, timestamp: "t", message };
 }
 
-/** 构造 compaction entry fixture */
-export function mkCompaction(id: string, summary: string): any {
-	return { type: "compaction", id, parentId: null, timestamp: "t", summary, firstKeptEntryId: "e0", tokensBefore: 100 };
+/** 构造 compaction entry fixture（details 可选：新形态含 intent，旧形态无 details） */
+export function mkCompaction(id: string, summary: string, details?: Record<string, unknown>): any {
+	const entry: Record<string, unknown> = { type: "compaction", id, parentId: null, timestamp: "t", summary, firstKeptEntryId: "e0", tokensBefore: 100 };
+	if (details) entry.details = details;
+	return entry;
 }
 
 /** 默认开启态配置（各事件用例 mockReturnValue 用） */

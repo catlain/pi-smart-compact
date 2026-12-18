@@ -4,19 +4,25 @@
  * 收集消息中所有 toolCall+toolResult 对，基于意图判断哪些需要保留。
  */
 
-import type { SmartCompactConfig, ToolPair, ToolVerdict, LLMCaller, ContentBlock, SessionEntry } from "./types.js";
+import type { SmartCompactConfig, ToolPair, ToolVerdict, LLMCaller, ContentBlock, SessionEntry, CollectToolPairsResult } from "./types.js";
 import { PREVIEW_LENGTH } from "./types.js";
 import { FILTER_SYSTEM_PROMPT, FILTER_USER_PROMPT } from "./prompts.js";
+import { isConstitutionalDocPath } from "@pi-atelier/shared-utils";
 
 /**
- * 从切片 entries 中收集所有 toolCall+toolResult 对
+ * 从切片 entries 中收集所有 toolCall+toolResult 对。
+ *
+ * 保护文档排除（任务 2.1）：read 调用的原始路径在参数截断之前提取（readPath），
+ * 返回前按 isConstitutionalDocPath（shared-utils 单源，SHALL NOT 复制正则）整体滤掉命中的调用对——
+ * 不进 LLM 判定、不进保留集、不参与切点推导；排除数以数组实例属性
+ * excludedProtectedDocCount 附带返回（CollectToolPairsResult）。
  */
 export function collectToolPairs(
 	entries: SessionEntry[],
 	config: SmartCompactConfig,
-): ToolPair[] {
+): CollectToolPairsResult {
 	const pairs: ToolPair[] = [];
-	const toolCallMap = new Map<string, { name: string; args: string; index: number }>();
+	const toolCallMap = new Map<string, { name: string; args: string; index: number; readPath?: string }>();
 
 	for (let i = 0; i < entries.length; i++) {
 		const entry = entries[i];
@@ -30,6 +36,9 @@ export function collectToolPairs(
 				// 2026-12-01 冒烟实测：此处曾误写 toolCallId → 配对全失 → Phase 2 空转（单测 mock 跟着类型一起错，未拦截）。
 				if (block.type === "toolCall" && "id" in block) {
 					const tb = block as { type: "toolCall"; id: string; name?: string; arguments?: unknown };
+					// readPath 必须在 argsStr 序列化/截断之前从原始 arguments 提取：
+					// argsSummary 是截断后的串，超长路径事后无法可靠还原（任务 2.1 硬约束）
+					const readPath = extractReadPath(tb.name, tb.arguments);
 					const argsStr = typeof tb.arguments === "string"
 						? tb.arguments
 						: JSON.stringify(tb.arguments ?? {});
@@ -41,6 +50,7 @@ export function collectToolPairs(
 						name: tb.name ?? "unknown",
 						args: truncated,
 						index: i,
+						readPath,
 					});
 				}
 			}
@@ -61,11 +71,37 @@ export function collectToolPairs(
 				argsSummary: call.args,
 				resultText,
 				messageIndex: call.index,
+				readPath: call.readPath,
 			});
 		}
 	}
 
-	return pairs;
+	// 保护文档排除（任务 2.1）：返回前整体滤掉，不进判定批次；
+	// 排除数挂数组实例属性（CollectToolPairsResult），消费侧 ?? 0 兑底（vi.mock 裸数组场景）
+	const judgable = pairs.filter((p) => !isConstitutionalDocPath(p.readPath));
+	const result = judgable as CollectToolPairsResult;
+	result.excludedProtectedDocCount = pairs.length - judgable.length;
+	return result;
+}
+
+/**
+ * 从 toolCall 原始 arguments 中提取 read 路径（任务 2.1）：
+ * 仅 read 工具且 arguments.path 为非空字符串时有值，其他情况 undefined。
+ * arguments 可为对象或 JSON 字符串（string → JSON.parse 尝试，失败即放弃）。
+ */
+function extractReadPath(toolName: string | undefined, args: unknown): string | undefined {
+	if (toolName !== "read") return undefined;
+	let obj: unknown = args;
+	if (typeof obj === "string") {
+		try {
+			obj = JSON.parse(obj);
+		} catch {
+			return undefined;
+		}
+	}
+	if (obj === null || typeof obj !== "object") return undefined;
+	const path = (obj as { path?: unknown }).path;
+	return typeof path === "string" && path.length > 0 ? path : undefined;
 }
 
 /**

@@ -169,4 +169,106 @@ describe('collectToolPairs', () => {
 		expect(pairs[0].argsSummary).toContain('src');
 		expect(pairs[0].resultText).toContain('a.ts');
 	});
+
+	// ─── 保护文档排除（任务 2.1）：readPath 截断前提取 + 返回前过滤 + 排除计数 ───
+
+	it('保护文档 read 调用对整体排除，排除数挂 excludedProtectedDocCount（三类路径各命中一）', () => {
+		const entries = [
+			wrapMessage({
+				role: 'assistant',
+				content: [
+					{ type: 'toolCall', id: 'tc_skill', name: 'read', arguments: { path: '.pi/skills/code-graph/SKILL.md' } },
+					{ type: 'toolCall', id: 'tc_design', name: 'read', arguments: { path: 'openspec/changes/foo/design.md' } },
+					{ type: 'toolCall', id: 'tc_adr', name: 'read', arguments: { path: 'docs/agent/adr/0088-workspace-dual-home.md' } },
+					{ type: 'toolCall', id: 'tc_normal', name: 'read', arguments: { path: 'src/a.ts' } },
+				],
+			}, 'e1'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_skill', content: 's' }, 'e2'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_design', content: 'd' }, 'e3'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_adr', content: 'a' }, 'e4'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_normal', content: 'normal' }, 'e5'),
+		];
+		const pairs = collectToolPairs(entries, DEFAULT_CONFIG);
+		// 三个保护文档对整体不在返回数组（不进判定批次）
+		expect(pairs.map((p) => p.toolCallId)).toEqual(['tc_normal']);
+		// 排除数以数组实例属性附带（消费侧 ?? 0 兑底前的原值）
+		expect(pairs.excludedProtectedDocCount).toBe(3);
+	});
+
+	it('非 read 工具路径形似保护文档不排除（extractReadPath 仅对 read 生效）', () => {
+		const entries = [
+			wrapMessage({
+				role: 'assistant',
+				content: [
+					{ type: 'toolCall', id: 'tc_bash', name: 'bash', arguments: { path: 'skills/x/SKILL.md' } },
+				],
+			}, 'e1'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_bash', content: 'ok' }, 'e2'),
+		];
+		const pairs = collectToolPairs(entries, DEFAULT_CONFIG);
+		expect(pairs).toHaveLength(1);
+		expect(pairs[0].toolCallId).toBe('tc_bash');
+		expect(pairs[0].readPath).toBeUndefined();
+		expect(pairs.excludedProtectedDocCount).toBe(0);
+	});
+
+	it('畸形 arguments 保留（非法 JSON 串/空 path/无 path 均 readPath=undefined）', () => {
+		const entries = [
+			wrapMessage({
+				role: 'assistant',
+				content: [
+					{ type: 'toolCall', id: 'tc_bad_json', name: 'read', arguments: 'not-json{{' },
+					{ type: 'toolCall', id: 'tc_empty_path', name: 'read', arguments: { path: '' } },
+					{ type: 'toolCall', id: 'tc_no_path', name: 'read', arguments: { mode: 'rw' } },
+				],
+			}, 'e1'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_bad_json', content: 'r1' }, 'e2'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_empty_path', content: 'r2' }, 'e3'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_no_path', content: 'r3' }, 'e4'),
+		];
+		const pairs = collectToolPairs(entries, DEFAULT_CONFIG);
+		expect(pairs).toHaveLength(3);
+		expect(pairs.every((p) => p.readPath === undefined)).toBe(true);
+		expect(pairs.excludedProtectedDocCount).toBe(0);
+	});
+
+	it('截断之前提取路径：超长 arguments 被截断仍能识别保护文档并排除（任务 2.1 硬约束）', () => {
+		// filler 字段把总长推过 toolCallTruncateChars；path 排在尾部——若从截断后的 argsSummary 取路径必然还原不出
+		const filler = 'f'.repeat(5000);
+		const entries = [
+			wrapMessage({
+				role: 'assistant',
+				content: [
+					{ type: 'toolCall', id: 'tc_long', name: 'read', arguments: { filler, path: '.pi/skills/shepherd-usage/SKILL.md' } },
+					{ type: 'toolCall', id: 'tc_long_normal', name: 'read', arguments: { filler, path: 'src/keep.ts' } },
+				],
+			}, 'e1'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_long', content: 'protected content' }, 'e2'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_long_normal', content: 'normal content' }, 'e3'),
+		];
+		const pairs = collectToolPairs(entries, DEFAULT_CONFIG);
+		// argsSummary 确实被截断了（证明路径只能来自截断前提取）
+		expect(pairs[0].argsSummary).toContain('[truncated]');
+		expect(pairs.map((p) => p.toolCallId)).toEqual(['tc_long_normal']);
+		expect(pairs.excludedProtectedDocCount).toBe(1);
+	});
+
+	it('保留对的 readPath 可见（string JSON 与 object 两种 arguments 形态）', () => {
+		const entries = [
+			wrapMessage({
+				role: 'assistant',
+				content: [
+					{ type: 'toolCall', id: 'tc_str', name: 'read', arguments: '{"path":"src/a.ts"}' },
+					{ type: 'toolCall', id: 'tc_obj', name: 'read', arguments: { path: 'src/b.ts' } },
+				],
+			}, 'e1'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_str', content: 'a' }, 'e2'),
+			wrapMessage({ role: 'toolResult', toolCallId: 'tc_obj', content: 'b' }, 'e3'),
+		];
+		const pairs = collectToolPairs(entries, DEFAULT_CONFIG);
+		expect(pairs).toHaveLength(2);
+		expect(pairs[0].readPath).toBe('src/a.ts');
+		expect(pairs[1].readPath).toBe('src/b.ts');
+		expect(pairs.excludedProtectedDocCount).toBe(0);
+	});
 });
