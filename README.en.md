@@ -47,7 +47,8 @@ Context window full → pi triggers compaction
 └────────────────────────────────────────────┘
         │
         ▼
-Compressed context = Intent summary + Kept tool results + File tracking
+Compressed context = Intent summary + transition note
+                      + recent raw messages from the retention-window cut point
 ```
 
 ## Installation
