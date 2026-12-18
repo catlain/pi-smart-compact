@@ -13,11 +13,11 @@
 		]
 	},
 	"dependencies": {
-		"@pi-atelier/shared-utils": "^1.7.0"
+		"@pi-atelier/shared-utils": "^1.11.3"
 	},
 	"peerDependencies": {
-		"@earendil-works/pi-coding-agent": "*",
-		"@earendil-works/pi-ai": "*"
+		"@earendil-works/pi-ai": "*",
+		"@earendil-works/pi-coding-agent": "*"
 	},
 	"peerDependenciesMeta": {
 		"@earendil-works/pi-coding-agent": {

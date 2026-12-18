@@ -77,32 +77,53 @@ function extractTextFromContent(content: unknown): string {
  * 生成后截断兜底（design D2「超限由 prompt 约束 + 生成后估算截断兜底」）。
  *
  * 估算口径：复用 shared-utils 全生态统一 token 估算器 estimateTokens
- * （4 字符 ≈ 1 token，向上取整），不另起字符数粗估。
- * 截断策略：优先在句/段边界（句末标点/换行）截断，预算内无边界时硬截断兜底；
- * 发生截断时 console.warn 留痕。
+ * （实现唯一归宿主 SDK，ADR-0098），不另起字符数粗估。
+ * 截断算法（估算驱动，design D5）：初剪（LIMIT*4 仅作初剪，不按公式反算
+ * 预算终稿——公式与估算口径耦合，CJK 加权口径下会放过超限产物）→ 段/句
+ * 边界优先 → 估算校验循环（边界回退 / 无边界时 10% 渐进收紧）→ 循环出口
+ * 即产物二次校验（est(前缀) ≤ LIMIT 才放行）。cut 严格单调递减、
+ * est("")=0 ≤ LIMIT 保证终止。发生截断时 console.warn 留痕一次。
  */
 export function truncateSummary(text: string): { summary: string; truncated: boolean } {
 	if (estimateTokens(text) <= INTENT_SUMMARY_TOKEN_LIMIT) {
 		return { summary: text, truncated: false };
 	}
-	// 字符预算换算：estimateTokens = ceil(chars / 4)，chars ≤ limit*4 时 tokens ≤ limit
-	const maxChars = INTENT_SUMMARY_TOKEN_LIMIT * 4;
-	const head = text.slice(0, maxChars);
-	// 预算内最后一个句末标点（中英文）或换行，取不到则硬截断
-	const boundary = Math.max(
-		head.lastIndexOf("\n"),
-		head.lastIndexOf("。"),
-		head.lastIndexOf("."),
-		head.lastIndexOf("！"),
-		head.lastIndexOf("!"),
-		head.lastIndexOf("？"),
-		head.lastIndexOf("?"),
-	);
-	const cut = boundary >= 0 ? boundary + 1 : maxChars;
+	// 初剪：全 ASCII 时 LIMIT*4 恰为上限预算，含 CJK 时偏大，仅作初剪
+	let cut = Math.min(text.length, INTENT_SUMMARY_TOKEN_LIMIT * 4);
+	// 边界优先：回退到初剪范围内最近的段/句边界（句末标点/换行）之后；无边界维持初剪点
+	const boundary = findBoundaryBefore(text, cut - 1);
+	if (boundary >= 0) cut = boundary + 1;
+	// 估算校验循环：产物仍超限则回退到更早边界；无边界可用时 10% 渐进收紧
+	while (estimateTokens(text.slice(0, cut)) > INTENT_SUMMARY_TOKEN_LIMIT) {
+		// 产物末字符本身是边界时，回退搜索须越过它，保证 cut 严格递减（防死循环）
+		const skip = isBoundaryChar(text[cut - 1]) ? 2 : 1;
+		const earlier = findBoundaryBefore(text, cut - skip);
+		cut = earlier >= 0 ? earlier + 1 : Math.floor(cut * 0.9);
+	}
+	// 截断产物二次校验：出口时 est(前缀) ≤ LIMIT 已由循环条件保证，估算值仅留痕
+	const truncatedEstimate = estimateTokens(text.slice(0, cut));
 	console.warn(
-		`[smart-compact] 意图总结超限（估算 ${estimateTokens(text)} tokens > 上限 ${INTENT_SUMMARY_TOKEN_LIMIT}），已截断至 ${estimateTokens(text.slice(0, cut))} tokens`,
+		`[smart-compact] 意图总结超限（估算 ${estimateTokens(text)} tokens > 上限 ${INTENT_SUMMARY_TOKEN_LIMIT}），已截断至 ${truncatedEstimate} tokens`,
 	);
 	return { summary: text.slice(0, cut), truncated: true };
+}
+
+/** 段/句边界字符集（沿用现行判定：换行 + 中英文句末标点，切点落在边界字符之后） */
+const SUMMARY_BOUNDARY_CHARS = ["\n", "。", ".", "！", "!", "？", "?"];
+
+function isBoundaryChar(ch: string): boolean {
+	return SUMMARY_BOUNDARY_CHARS.includes(ch);
+}
+
+/** 在 [0, from] 范围内找最大的边界字符位置；无则 -1（from < 0 恒 -1，防 lastIndexOf 负索引按 0 处理误命中） */
+function findBoundaryBefore(text: string, from: number): number {
+	if (from < 0) return -1;
+	let best = -1;
+	for (const ch of SUMMARY_BOUNDARY_CHARS) {
+		const idx = text.lastIndexOf(ch, from);
+		if (idx > best) best = idx;
+	}
+	return best;
 }
 
 /**
