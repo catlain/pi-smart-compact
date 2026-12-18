@@ -139,7 +139,7 @@ export default async function (pi: ExtensionAPI) {
 			const evictedToolCallIds = loadEvictedToolCallIds(manifestSessionId);
 			const collected = collectToolPairs(slicedEntries, config);
 			// 任务 2.2：保护文档排除数必须在 evicted 过滤之前从返回值取出
-			// （filter 返回新数组会丢数组实例属性；vi.mock 裸数组 → undefined → ?? 0 兑底）
+			// （filter 返回新数组会丢数组实例属性；vi.mock 裸数组 → undefined → ?? 0 兜底）
 			const excludedProtectedDocCount = collected.excludedProtectedDocCount ?? 0;
 			const toolPairs = collected.filter(
 				(p) => !evictedToolCallIds.has(p.toolCallId),

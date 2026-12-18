@@ -6,11 +6,11 @@
  *
  * 覆盖：
  * (a) 切片无纯文本 → 意图 = 基线意图（details.intent 优先）过 INTENT_SUMMARY_TOKEN_LIMIT 截断
- * (b) 旧条目兼容：summary 在首个 "## Files Tracked" 行首截断、其后全部舍弃（含多份累积形态）
+ * (b) 旧条目兼容恢复（单元级）见 intent-extractor.legacy-compat.test.ts
  * (c) 连续两次透传后 summary 清单段出现次数为 0（split 段数 = 1，即不再出现、不再累积）
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { extractIntentFromLegacySummary, truncateSummary } from "../intent-extractor.js";
+import { truncateSummary } from "../intent-extractor.js";
 import { INTENT_SUMMARY_TOKEN_LIMIT, TAIL_TRANSITION_TEXT } from "../prompts.js";
 import { getSmartCompactConfig } from "../config.js";
 import { createLLMCaller } from "@pi-atelier/shared-utils/llm";
@@ -112,39 +112,6 @@ describe("透传分支（切片无纯文本）", () => {
 		expect(expected.truncated).toBe(true); // 前提：确被判超限
 		expect(result.compaction.details.intent).toBe(expected.summary); // 整体作为基线过同一截断
 		expect(warn).toHaveBeenCalled(); // 截断留痕
-		warn.mockRestore();
-	});
-});
-
-// ── (b) 旧条目兼容恢复：首个 "## Files Tracked" 处截断、其后全部舍弃 ──
-
-describe("extractIntentFromLegacySummary — 旧条目兼容恢复（D2）", () => {
-	it("单份清单形态：返回首个标题行之前的意图，尾部空行归零", () => {
-		const legacy = "会话意图文本。\n\n## Files Tracked\n- a.ts\n- b.ts\n\n" + TAIL_TRANSITION_TEXT;
-		expect(extractIntentFromLegacySummary(legacy)).toBe("会话意图文本。");
-	});
-
-	it("多份累积形态（24 份清单与过渡语，历史风暴产物）：首个标题之后全部舍弃", () => {
-		const intent = "风暴前的意图。";
-		const block = "## Files Tracked\n- x.ts\n\n" + TAIL_TRANSITION_TEXT + "\n\n";
-		const legacy = intent + "\n" + block.repeat(24);
-		expect(extractIntentFromLegacySummary(legacy)).toBe(intent);
-	});
-
-	it("标记出现在行中不误切（仅行首标题行生效）", () => {
-		const legacy = "意图正文提到 ## Files Tracked 字样但不在行首。\n\n## Files Tracked\n- a.ts";
-		expect(extractIntentFromLegacySummary(legacy)).toBe("意图正文提到 ## Files Tracked 字样但不在行首。");
-	});
-
-	it("无标题行但有残余过渡语：剥过渡语", () => {
-		const legacy = "意图文本。\n\n" + TAIL_TRANSITION_TEXT;
-		expect(extractIntentFromLegacySummary(legacy)).toBe("意图文本。");
-	});
-
-	it("两标记全不命中：返回原文（无专用 warn；截断留痕在 truncateSummary）", () => {
-		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-		expect(extractIntentFromLegacySummary("纯意图文本。")).toBe("纯意图文本。");
-		expect(warn).not.toHaveBeenCalled(); // 不超限不截断即无留痕
 		warn.mockRestore();
 	});
 });

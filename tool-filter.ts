@@ -77,7 +77,7 @@ export function collectToolPairs(
 	}
 
 	// 保护文档排除（任务 2.1）：返回前整体滤掉，不进判定批次；
-	// 排除数挂数组实例属性（CollectToolPairsResult），消费侧 ?? 0 兑底（vi.mock 裸数组场景）
+	// 排除数挂数组实例属性（CollectToolPairsResult），消费侧 ?? 0 兜底（vi.mock 裸数组场景）
 	const judgable = pairs.filter((p) => !isConstitutionalDocPath(p.readPath));
 	const result = judgable as CollectToolPairsResult;
 	result.excludedProtectedDocCount = pairs.length - judgable.length;
@@ -220,7 +220,7 @@ async function filterBatch(
 		toolCallId: idMap.get(v.toolCallId) ?? v.toolCallId,
 	}));
 
-	// LLM 正常返回但漏报个别 toolCallId → 保守保留（D3 收窄后的兑底分支：
+	// LLM 正常返回但漏报个别 toolCallId → 保守保留（D3 收窄后的兜底分支：
 	// 批次已有有效 verdict 说明判定大体成功，个别遗漏全删不合适；
 	// 「整批零 verdict」已在上方 throw，不再进入此分支）
 	for (const p of batch) {

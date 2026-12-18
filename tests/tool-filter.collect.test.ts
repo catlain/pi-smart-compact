@@ -191,7 +191,7 @@ describe('collectToolPairs', () => {
 		const pairs = collectToolPairs(entries, DEFAULT_CONFIG);
 		// 三个保护文档对整体不在返回数组（不进判定批次）
 		expect(pairs.map((p) => p.toolCallId)).toEqual(['tc_normal']);
-		// 排除数以数组实例属性附带（消费侧 ?? 0 兑底前的原值）
+		// 排除数以数组实例属性附带（消费侧 ?? 0 兜底前的原值）
 		expect(pairs.excludedProtectedDocCount).toBe(3);
 	});
 

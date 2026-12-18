@@ -26,6 +26,14 @@ export const RETENTION_WINDOW_TOKENS = 50000;
 export const TAIL_TRANSITION_TEXT = `以下是最新的 message：
 上方为此前历史的凝结摘要（以最近一段为重点），下方为压缩后保留的最近原始消息；两者冲突时，以原始消息为准。本会话此前读过/改过哪些文件未记录在摘要中；需要时用会话分析工具查——改过的用 \`takeover\`，读过的用 \`entries\` 配 \`toolName: read\`。`;
 
+/**
+ * 旧条目兼容用过渡语起始标记（冻结字面量，SHALL NOT 随现行过渡语文案改写）。
+ * 历代过渡语（2026-12-01 全局摘要口径 / 2026-12-18 中间版 / 现行最近口径）均以同一首行起头。
+ * 兼容路径只在上次 compaction entry 无 details.intent（本 change 之前的代码产出）时走到，
+ * 旧条目的过渡语文案是旧版——拿现行 TAIL_TRANSITION_TEXT 去匹配恒失配，故按本起始标记剥离。
+ */
+export const LEGACY_TAIL_TRANSITION_PREFIX = "以下是最新的 message：";
+
 export const INTENT_SYSTEM_PROMPT = `You are a conversation analyst. Your job is to condense the latest segment of a session between a user and an AI coding assistant into a structured summary: what the final segment is about — the current task, blockers just discovered, and the next step — with earlier history only as one-sentence background on how things got here, plus the latest state as of the end (what was just completed, what comes next).
 
 Output format (markdown):
