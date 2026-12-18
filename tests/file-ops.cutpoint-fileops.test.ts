@@ -2,7 +2,7 @@
  * 单元测试：deriveCutPoint 三分支（纯函数无模块 mock）
  *
  * 分支口径（file-ops.ts 真实实现）：
- * ① 保留集非空 → cutIndex = min(keptPairs.messageIndex)，source = "retention"
+ * ① 保留窗口内有保留工具 → cutIndex = 窗口内 min(messageIndex ≥ w)，source = "retention-window"（8.2）
  * ② 保留集为空   → 切片最后一条 user 消息，source = "last-user"
  * ③ 无 user 消息 → 切片首条 entry 兜底 + console.warn，source = "slice-head"
  *
@@ -39,7 +39,7 @@ function pair(tcId: string, messageIndex: number): ToolPair {
 }
 
 describe("deriveCutPoint — 三分支（D1，不读 prep.firstKeptEntryId）", () => {
-	it("① 保留集非空：切点 = 最早保留 messageIndex 所在 entry", () => {
+	it("① 保留窗口内有保留工具：切点 = 窗口内最早保留 messageIndex 所在 entry", () => {
 		const entries = [
 			userEntry("e0"),
 			assistantToolCallEntry("e1", "tc1", "read", { path: "a.ts" }),
@@ -48,7 +48,7 @@ describe("deriveCutPoint — 三分支（D1，不读 prep.firstKeptEntryId）", 
 		const cp = deriveCutPoint(entries as SessionEntry[], [pair("tc1", 1)]);
 		expect(cp.cutIndex).toBe(1);
 		expect(cp.firstKeptEntryId).toBe("e1");
-		expect(cp.cutPointSource).toBe("retention");
+		expect(cp.cutPointSource).toBe("retention-window");
 	});
 
 	it("① 多个保留 pair 乱序：取 min(messageIndex)", () => {
@@ -62,7 +62,7 @@ describe("deriveCutPoint — 三分支（D1，不读 prep.firstKeptEntryId）", 
 		const cp = deriveCutPoint(entries as SessionEntry[], [pair("tc2", 3), pair("tc1", 1)]);
 		expect(cp.cutIndex).toBe(1);
 		expect(cp.firstKeptEntryId).toBe("e1");
-		expect(cp.cutPointSource).toBe("retention");
+		expect(cp.cutPointSource).toBe("retention-window");
 	});
 
 	it("② 保留集为空：切点 = 切片最后一条 user 消息", () => {
@@ -109,7 +109,7 @@ describe("deriveCutPoint — 保护文档排除后的保留集形态（D4）", (
 		const cp = deriveCutPoint(entries as SessionEntry[], [pair("tc-src", 3)]);
 		expect(cp.cutIndex).toBe(3);
 		expect(cp.firstKeptEntryId).toBe("e4");
-		expect(cp.cutPointSource).toBe("retention");
+		expect(cp.cutPointSource).toBe("retention-window");
 	});
 
 	it("全部工具均为保护文档读取（排除后保留集为空）：回落 last-user 分支，头部保护文档读取不钉切点", () => {

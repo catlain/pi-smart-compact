@@ -12,15 +12,21 @@
 export const INTENT_SUMMARY_TOKEN_LIMIT = 1000;
 
 /**
+ * 保留窗口 token 预算（design D6）：切点搜索范围限于此窗口。
+ * 取值锚定压缩阈值 200K 的四分之一，不做配置项。
+ */
+export const RETENTION_WINDOW_TOKENS = 50000;
+
+/**
  * summary 末尾的固定过渡语（design D1 决定 #5）。
  * pi 在 compaction entry 正文后紧接着拼接尾巴消息，此段告知模型：
- * 上方为全局摘要、下方为最近原始消息，冲突以原文为准；
- * 末句指引用 session_analyze 查历史文件操作（动作名与 pi-session-analyzer 现有一致）。
+ * 上方为凝结摘要、下方为最近原始消息，冲突以原文为准；
+ * 末句指引用会话分析工具查历史文件操作（动作名与 pi-session-analyzer 现有一致）。
  */
 export const TAIL_TRANSITION_TEXT = `以下是最新的 message：
-上方为会话全局摘要（凝结自此前全部历史），下方为压缩后保留的最近原始消息；两者冲突时，以原始消息为准。本会话此前读过/改过哪些文件未记录在摘要中；需要时用会话分析工具查——改过的用 \`takeover\`，读过的用 \`entries\` 配 \`toolName: read\`。`;
+上方为此前历史的凝结摘要（以最近一段为重点），下方为压缩后保留的最近原始消息；两者冲突时，以原始消息为准。本会话此前读过/改过哪些文件未记录在摘要中；需要时用会话分析工具查——改过的用 \`takeover\`，读过的用 \`entries\` 配 \`toolName: read\`。`;
 
-export const INTENT_SYSTEM_PROMPT = `You are a conversation analyst. Your job is to condense an entire session between a user and an AI coding assistant into a structured summary: what the session is about overall, plus the latest state as of the end (what was just completed, what comes next).
+export const INTENT_SYSTEM_PROMPT = `You are a conversation analyst. Your job is to condense the latest segment of a session between a user and an AI coding assistant into a structured summary: what the final segment is about — the current task, blockers just discovered, and the next step — with earlier history only as one-sentence background on how things got here, plus the latest state as of the end (what was just completed, what comes next).
 
 Output format (markdown):
 
@@ -45,7 +51,7 @@ Rules:
 - Focus on what matters for continuing the work
 - Write in the same language as the user's messages`;
 
-export const INTENT_USER_PROMPT = `Analyze the whole session below and produce a condensed structured summary.
+export const INTENT_USER_PROMPT = `Analyze the most recent segment of the session below and produce a condensed structured summary.
 
 <previous-summary>
 {previousSummary}
@@ -64,13 +70,12 @@ Keep the summary under {tokenLimit} tokens.`;
 export const FILTER_SYSTEM_PROMPT = `You are a context manager for an AI coding assistant. Given the current task intent and a list of tool invocations, decide which tool results should be KEPT (they contain information still needed) and which can be DISCARDED (they are no longer relevant).
 
 Rules:
-- KEEP tools whose results are still needed for the current/next task steps
-- KEEP tools that contain: source code being edited, error messages being debugged, configuration being modified, data being analyzed
+- KEEP only tools whose results are essential — losing them would make the current step impossible to continue (code being referenced right now, errors being debugged, content just written that still needs verification)
 - DISCARD tools whose results were only needed for a completed step (e.g., a read that was already processed, a successful write, exploratory searches that led nowhere)
-- When uncertain, KEEP rather than discard
+- DISCARD intermediate artifacts of investigation: diagnostic scripts, reads done merely to locate line numbers, test runs already verified
 - Output valid JSON array only, no markdown fences`;
 
-export const FILTER_USER_PROMPT = `Current task intent:
+export const FILTER_USER_PROMPT = `Recent task intent:
 {intent}
 
 Tool invocations to judge:

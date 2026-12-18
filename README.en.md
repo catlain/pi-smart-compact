@@ -16,6 +16,7 @@ pi-smart-compact replaces this with **targeted, intelligent compaction**:
 - **Phase 2 — Tool verdict** — Evaluates each tool call against the intent: keep the ones still relevant, discard the rest
 - **Result** — A compact context that preserves *why* you're doing something and the *important tool outputs*, while dropping routine `read`/`grep` noise
 - **Protected docs bypass verdict** — reads of constitutional docs (skills `SKILL.md`, `openspec/changes/*/design.md`, `docs/agent/` ADRs & design notes) are excluded from the Phase 2 verdict batch up front (counted in `details.excludedProtectedDocCount` for smoke/verify accounting); their cross-compaction availability is re-supplied by the shepherd compact-restore side
+- **Recent-segment scoping** — the cut point is searched only within the last ~50K-token retention window; intent summarization and tool verdicts focus on the most recent segment
 
 ## How It Works
 

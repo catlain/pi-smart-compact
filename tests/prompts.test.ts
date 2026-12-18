@@ -39,8 +39,8 @@ describe('prompts', () => {
 			expect(INTENT_USER_PROMPT).toContain('condensed');
 		});
 
-		it('INTENT_SYSTEM_PROMPT 含整体+最新状态任务定义', () => {
-			expect(INTENT_SYSTEM_PROMPT).toContain('condense an entire session');
+		it('INTENT_SYSTEM_PROMPT 含最近段+最新状态任务定义', () => {
+			expect(INTENT_SYSTEM_PROMPT).toContain('condense the latest segment');
 			expect(INTENT_SYSTEM_PROMPT).toContain('latest state');
 		});
 

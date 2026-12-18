@@ -65,7 +65,7 @@ describe("session_before_compact — details 三字段（D5）", () => {
 		vi.mocked(getSmartCompactConfig).mockReturnValue(ENABLED_CONFIG as any);
 	});
 
-	it("retention 分支：cutPointSource/retainedToolCallIds/droppedToolCallIds + keptTools 恒等", async () => {
+	it("retention-window 分支：cutPointSource/retainedToolCallIds/droppedToolCallIds + keptTools 恒等", async () => {
 		vi.mocked(collectToolPairs).mockReturnValueOnce(PAIRS);
 		vi.mocked(filterTools).mockResolvedValueOnce([
 			{ toolCallId: "tc1", keep: true },
@@ -73,7 +73,7 @@ describe("session_before_compact — details 三字段（D5）", () => {
 		] as any);
 		const result = await runHandler();
 		const c = result.compaction;
-		expect(c.details.cutPointSource).toBe("retention");
+		expect(c.details.cutPointSource).toBe("retention-window");
 		expect(c.details.retainedToolCallIds).toEqual(["tc1"]);
 		expect(c.details.droppedToolCallIds).toEqual(["tc2"]);
 		// 恒等式：keptTools === retainedToolCallIds.length

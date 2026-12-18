@@ -79,7 +79,7 @@ describe("retention 全链路集成（切片→过滤→判定→切点→fileOp
 		vi.mocked(getSmartCompactConfig).mockReturnValue(ENABLED_CONFIG as any);
 	});
 
-	it("keep 幸存者写入 retentionReset；drop 幸存者不入写入；切点=最早保留 entry；prep 两字段零读取", async () => {
+	it("keep 幸存者写入 retentionReset；drop 幸存者不入写入；切点=保留窗口内最早保留 entry；prep 两字段零读取", async () => {
 		vi.mocked(collectToolPairs).mockReturnValueOnce(PAIRS);
 		vi.mocked(filterTools).mockResolvedValueOnce([
 			{ toolCallId: "tc1", keep: true },
@@ -102,7 +102,7 @@ describe("retention 全链路集成（切片→过滤→判定→切点→fileOp
 
 		// ② keep 幸存者最早 toolCall entry id === firstKeptEntryId
 		expect(c.firstKeptEntryId).toBe("e1");
-		expect(c.details.cutPointSource).toBe("retention");
+		expect(c.details.cutPointSource).toBe("retention-window");
 		expect(c.details.retainedToolCallIds).toEqual(["tc1", "tc3"]);
 		expect(c.details.droppedToolCallIds).toEqual(["tc2"]);
 		expect(c.details.keptTools).toBe(c.details.retainedToolCallIds.length);

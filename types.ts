@@ -101,8 +101,8 @@ export const MIN_TAIL_TEXT_LENGTH = 100;
 export const LOG_PREVIEW_LENGTH = 100;
 export const PREVIEW_LENGTH = 300;
 
-/** 切点来源（1.6 details.cutPointSource）：retention=保留集非空 / last-user=最后 user 消息 / slice-head=切片首 entry 兜底 */
-export type CutPointSource = "retention" | "last-user" | "slice-head";
+/** 切点来源（1.6 details.cutPointSource）：retention-window=保留窗口内有保留工具 / last-user=最后 user 消息 / slice-head=切片首 entry 兜底；retention=旧口径（保留集非空取整段最早保留工具），8.2 起新代码不再产生，枚举保留供旧 compaction 条目对账 */
+export type CutPointSource = "retention" | "last-user" | "slice-head" | "retention-window";
 
 /** CompactionResult.details 形状（意图独立存放 + 切点来源 + 保留/淘汰幸存者清单） */
 export interface SmartCompactDetails {
