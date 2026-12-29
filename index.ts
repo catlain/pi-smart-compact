@@ -66,11 +66,19 @@ export default async function (pi: ExtensionAPI) {
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
 			const arg = args.trim().toLowerCase();
 			if (arg === "auto" || arg === "on" || arg === "true" || arg === "enable") {
-				setSmartCompactConfig({ enabled: true });
-				ctx.ui.notify("smart-compact 自动接管已开启", "info");
+				try {
+					setSmartCompactConfig({ enabled: true });
+					ctx.ui.notify("smart-compact 自动接管已开启", "info");
+				} catch (err) {
+					ctx.ui.notify(`❌ ${(err as Error).message}`, "error");
+				}
 			} else if (arg === "manual" || arg === "off" || arg === "false" || arg === "disable") {
-				setSmartCompactConfig({ enabled: false });
-				ctx.ui.notify("smart-compact 自动接管已关闭（仅手动 /smart-compact 触发）", "info");
+				try {
+					setSmartCompactConfig({ enabled: false });
+					ctx.ui.notify("smart-compact 自动接管已关闭（仅手动 /smart-compact 触发）", "info");
+				} catch (err) {
+					ctx.ui.notify(`❌ ${(err as Error).message}`, "error");
+				}
 			} else {
 				const config = getSmartCompactConfig();
 				const status = config.enabled ? "✅ 自动接管已开启" : "❌ 自动接管已关闭（仅手动 /smart-compact 触发）";

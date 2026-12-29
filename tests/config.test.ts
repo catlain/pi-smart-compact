@@ -1,14 +1,18 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { join } from "node:path";
+import { homedir } from "node:os";
 import { DEFAULT_CONFIG } from "../types.js";
+
+// 与 config.ts 的本地 SETTINGS_PATH 常量同值
+const SETTINGS_PATH = join(homedir(), ".pi/agent/settings.json");
 
 // Mock @pi-atelier/shared-utils
 const mockGetSettingsSection = vi.hoisted(() => vi.fn());
-const mockPatchSettingsSection = vi.hoisted(() => vi.fn());
+const mockPatchSettingsSectionWithBackup = vi.hoisted(() => vi.fn());
 
 vi.mock("@pi-atelier/shared-utils", () => ({
 	getSettingsSection: mockGetSettingsSection,
-	patchSettingsSection: mockPatchSettingsSection,
+	patchSettingsSectionWithBackup: mockPatchSettingsSectionWithBackup,
 }));
 
 // Mock node:fs（用于 migrateLegacyConfig 测试）
@@ -63,26 +67,45 @@ describe("config", () => {
 	describe("setSmartCompactConfig", () => {
 		it("增量更新配置并返回合并结果", () => {
 			const merged = { ...DEFAULT_CONFIG, enabled: true };
-			mockPatchSettingsSection.mockReturnValue(merged);
+			mockPatchSettingsSectionWithBackup.mockReturnValue({
+				config: merged,
+				errors: [],
+			});
 
 			const result = setSmartCompactConfig({ enabled: true });
 			expect(result).toEqual(merged);
-			expect(mockPatchSettingsSection).toHaveBeenCalledWith(
+			expect(mockPatchSettingsSectionWithBackup).toHaveBeenCalledWith(
 				"smartCompact",
 				{ enabled: true },
 				DEFAULT_CONFIG,
+				{ settingsPath: SETTINGS_PATH },
 			);
 		});
 
 		it("更新部分字段时只传 patch", () => {
 			const merged = { ...DEFAULT_CONFIG, filterBatchSize: 50 };
-			mockPatchSettingsSection.mockReturnValue(merged);
+			mockPatchSettingsSectionWithBackup.mockReturnValue({
+				config: merged,
+				errors: [],
+			});
 
 			setSmartCompactConfig({ filterBatchSize: 50 });
-			expect(mockPatchSettingsSection).toHaveBeenCalledWith(
+			expect(mockPatchSettingsSectionWithBackup).toHaveBeenCalledWith(
 				"smartCompact",
 				{ filterBatchSize: 50 },
 				DEFAULT_CONFIG,
+				{ settingsPath: SETTINGS_PATH },
+			);
+		});
+
+		it("写盘失败（errors 非空）→ 抛错含失败原因", () => {
+			mockPatchSettingsSectionWithBackup.mockReturnValue({
+				config: DEFAULT_CONFIG,
+				errors: ["lock timeout"],
+			});
+
+			expect(() => setSmartCompactConfig({ enabled: true })).toThrow(
+				/smartCompact 配置写盘失败：lock timeout/,
 			);
 		});
 	});
@@ -96,7 +119,7 @@ describe("config", () => {
 			migrateLegacyConfig();
 
 			expect(mockExistsSync).not.toHaveBeenCalled();
-			expect(mockPatchSettingsSection).not.toHaveBeenCalled();
+			expect(mockPatchSettingsSectionWithBackup).not.toHaveBeenCalled();
 			expect(mockUnlinkSync).not.toHaveBeenCalled();
 		});
 
@@ -109,13 +132,18 @@ describe("config", () => {
 			mockReadFileSync.mockReturnValueOnce(
 				JSON.stringify({ enabled: true, filterBatchSize: 15 }),
 			);
+			mockPatchSettingsSectionWithBackup.mockReturnValue({
+				config: { ...DEFAULT_CONFIG, enabled: true, filterBatchSize: 15 },
+				errors: [],
+			});
 
 			migrateLegacyConfig();
 
-			expect(mockPatchSettingsSection).toHaveBeenCalledWith(
+			expect(mockPatchSettingsSectionWithBackup).toHaveBeenCalledWith(
 				"smartCompact",
 				{ enabled: true, filterBatchSize: 15 },
 				DEFAULT_CONFIG,
+				{ settingsPath: SETTINGS_PATH },
 			);
 			expect(mockUnlinkSync).toHaveBeenCalledWith(
 				join(".pi", "smart-compact.json"),
@@ -128,7 +156,7 @@ describe("config", () => {
 
 			migrateLegacyConfig();
 
-			expect(mockPatchSettingsSection).not.toHaveBeenCalled();
+			expect(mockPatchSettingsSectionWithBackup).not.toHaveBeenCalled();
 			expect(mockUnlinkSync).not.toHaveBeenCalled();
 		});
 
@@ -139,10 +167,14 @@ describe("config", () => {
 			});
 			mockExistsSync.mockReturnValueOnce(true);
 			mockReadFileSync.mockReturnValueOnce(JSON.stringify({ enabled: true }));
+			mockPatchSettingsSectionWithBackup.mockReturnValue({
+				config: { ...DEFAULT_CONFIG, enabled: true },
+				errors: [],
+			});
 
 			migrateLegacyConfig();
 
-			expect(mockPatchSettingsSection).toHaveBeenCalledOnce();
+			expect(mockPatchSettingsSectionWithBackup).toHaveBeenCalledOnce();
 		});
 
 		it("旧文件 JSON 损坏 → 静默失败不抛异常", () => {
@@ -163,10 +195,14 @@ describe("config", () => {
 					filterBatchSize: 30,
 				}),
 			);
+			mockPatchSettingsSectionWithBackup.mockReturnValue({
+				config: { ...DEFAULT_CONFIG, enabled: true, filterBatchSize: 30 },
+				errors: [],
+			});
 
 			migrateLegacyConfig();
 
-			const patchArg = mockPatchSettingsSection.mock.calls[0][1];
+			const patchArg = mockPatchSettingsSectionWithBackup.mock.calls[0][1];
 			expect(patchArg).toEqual({ enabled: true, filterBatchSize: 30 });
 			expect(patchArg).not.toHaveProperty("unknownField");
 		});

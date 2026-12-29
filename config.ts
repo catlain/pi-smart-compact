@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import {
 	getSettingsSection,
-	patchSettingsSection,
+	patchSettingsSectionWithBackup,
 } from "@pi-atelier/shared-utils";
 import type { SmartCompactConfig } from "./types.js";
 import { DEFAULT_CONFIG } from "./types.js";
@@ -27,11 +27,20 @@ export function getSmartCompactConfig(): SmartCompactConfig {
 	return getSettingsSection<SmartCompactConfig>(SECTION, DEFAULT_CONFIG);
 }
 
-/** 增量更新配置到 settings.json */
+/** 增量更新配置到 settings.json（带备份；写盘失败抛错，由调用方走既有错误回执） */
 export function setSmartCompactConfig(
 	patch: Partial<SmartCompactConfig>,
 ): SmartCompactConfig {
-	return patchSettingsSection<SmartCompactConfig>(SECTION, patch, DEFAULT_CONFIG);
+	const { config, errors } = patchSettingsSectionWithBackup<SmartCompactConfig>(
+		SECTION,
+		patch,
+		DEFAULT_CONFIG,
+		{ settingsPath: SETTINGS_PATH },
+	);
+	if (errors.length > 0) {
+		throw new Error(`smartCompact 配置写盘失败：${errors.join("；")}`);
+	}
+	return config;
 }
 
 /**
@@ -50,7 +59,7 @@ export function migrateLegacyConfig(): void {
 		const settings = JSON.parse(raw);
 		if (settings[SECTION] !== undefined) return;
 	} catch {
-		// settings.json 不存在或损坏，继续尝试迁移（patchSettingsSection 会创建）
+		// settings.json 不存在或损坏，继续尝试迁移（patchSettingsSectionWithBackup 会创建）
 	}
 
 	// 旧文件存在则迁移
@@ -61,7 +70,16 @@ export function migrateLegacyConfig(): void {
 		for (const key of Object.keys(DEFAULT_CONFIG)) {
 			if (key in legacy) patch[key] = legacy[key];
 		}
-		patchSettingsSection(SECTION, patch, DEFAULT_CONFIG);
+		const { errors } = patchSettingsSectionWithBackup(
+			SECTION,
+			patch,
+			DEFAULT_CONFIG,
+			{ settingsPath: SETTINGS_PATH },
+		);
+		if (errors.length > 0) {
+			// 抛错落外层 catch → 仅 warn（fail-open），但 warn 含失败原因、不静默吞掉
+			throw new Error(`smartCompact 迁移写盘失败：${errors.join("；")}`);
+		}
 		unlinkSync(LEGACY_CONFIG_PATH);
 		console.log(
 			"[smart-compact] 已迁移旧配置 .pi/smart-compact.json → settings.json",
