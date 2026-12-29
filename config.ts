@@ -6,11 +6,11 @@
  */
 
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import {
 	getSettingsSection,
 	patchSettingsSectionWithBackup,
+	SETTINGS_PATH,
 } from "@pi-atelier/shared-utils";
 import type { SmartCompactConfig } from "./types.js";
 import { DEFAULT_CONFIG } from "./types.js";
@@ -19,7 +19,6 @@ export { DEFAULT_CONFIG } from "./types.js";
 export type { SmartCompactConfig } from "./types.js";
 
 const SECTION = "smartCompact";
-const SETTINGS_PATH = join(homedir(), ".pi/agent/settings.json");
 const LEGACY_CONFIG_PATH = join(".pi", "smart-compact.json");
 
 /** 读取配置（同步，从 settings.json 的 smartCompact section 合并默认值） */

@@ -1,19 +1,20 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { join } from "node:path";
-import { homedir } from "node:os";
 import { DEFAULT_CONFIG } from "../types.js";
+import { SETTINGS_PATH } from "@pi-atelier/shared-utils";
 
-// 与 config.ts 的本地 SETTINGS_PATH 常量同值
-const SETTINGS_PATH = join(homedir(), ".pi/agent/settings.json");
-
-// Mock @pi-atelier/shared-utils
+// Mock @pi-atelier/shared-utils（其余导出透传真实值，保 SETTINGS_PATH 断言与读路径同源）
 const mockGetSettingsSection = vi.hoisted(() => vi.fn());
 const mockPatchSettingsSectionWithBackup = vi.hoisted(() => vi.fn());
 
-vi.mock("@pi-atelier/shared-utils", () => ({
-	getSettingsSection: mockGetSettingsSection,
-	patchSettingsSectionWithBackup: mockPatchSettingsSectionWithBackup,
-}));
+vi.mock("@pi-atelier/shared-utils", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("@pi-atelier/shared-utils")>();
+	return {
+		...actual,
+		getSettingsSection: mockGetSettingsSection,
+		patchSettingsSectionWithBackup: mockPatchSettingsSectionWithBackup,
+	};
+});
 
 // Mock node:fs（用于 migrateLegacyConfig 测试）
 const mockExistsSync = vi.hoisted(() => vi.fn());
