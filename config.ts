@@ -37,7 +37,9 @@ export function setSmartCompactConfig(
 		{ settingsPath: SETTINGS_PATH },
 	);
 	if (errors.length > 0) {
-		throw new Error(`smartCompact 配置写盘失败：${errors.join("；")}`);
+		throw new Error(
+			`smartCompact 配置写盘失败：${errors.map((e) => e.description).join("；")}`,
+		);
 	}
 	return config;
 }
@@ -77,7 +79,9 @@ export function migrateLegacyConfig(): void {
 		);
 		if (errors.length > 0) {
 			// 抛错落外层 catch → 仅 warn（fail-open），但 warn 含失败原因、不静默吞掉
-			throw new Error(`smartCompact 迁移写盘失败：${errors.join("；")}`);
+			throw new Error(
+				`smartCompact 迁移写盘失败：${errors.map((e) => e.description).join("；")}`,
+			);
 		}
 		unlinkSync(LEGACY_CONFIG_PATH);
 		console.log(

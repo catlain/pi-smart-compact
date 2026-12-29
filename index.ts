@@ -70,14 +70,16 @@ export default async function (pi: ExtensionAPI) {
 					setSmartCompactConfig({ enabled: true });
 					ctx.ui.notify("smart-compact 自动接管已开启", "info");
 				} catch (err) {
-					ctx.ui.notify(`❌ ${(err as Error).message}`, "error");
+					const reason = err instanceof Error ? err.message : String(err);
+					ctx.ui.notify(`❌ ${reason}`, "error");
 				}
 			} else if (arg === "manual" || arg === "off" || arg === "false" || arg === "disable") {
 				try {
 					setSmartCompactConfig({ enabled: false });
 					ctx.ui.notify("smart-compact 自动接管已关闭（仅手动 /smart-compact 触发）", "info");
 				} catch (err) {
-					ctx.ui.notify(`❌ ${(err as Error).message}`, "error");
+					const reason = err instanceof Error ? err.message : String(err);
+					ctx.ui.notify(`❌ ${reason}`, "error");
 				}
 			} else {
 				const config = getSmartCompactConfig();

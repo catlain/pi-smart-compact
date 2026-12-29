@@ -21,11 +21,15 @@ const mockExistsSync = vi.hoisted(() => vi.fn());
 const mockReadFileSync = vi.hoisted(() => vi.fn());
 const mockUnlinkSync = vi.hoisted(() => vi.fn());
 
-vi.mock("node:fs", () => ({
-	existsSync: mockExistsSync,
-	readFileSync: mockReadFileSync,
-	unlinkSync: mockUnlinkSync,
-}));
+vi.mock("node:fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs")>();
+	return {
+		...actual,
+		existsSync: mockExistsSync,
+		readFileSync: mockReadFileSync,
+		unlinkSync: mockUnlinkSync,
+	};
+});
 
 // 重新导入（在 mock 之后）
 const mod = await import("../config.js");
@@ -102,12 +106,25 @@ describe("config", () => {
 		it("写盘失败（errors 非空）→ 抛错含失败原因", () => {
 			mockPatchSettingsSectionWithBackup.mockReturnValue({
 				config: DEFAULT_CONFIG,
-				errors: ["lock timeout"],
+				errors: [
+					{
+						section: "smartCompact",
+						key: "enabled",
+						expectedType: "boolean",
+						actualType: "string",
+						description: "lock timeout",
+					},
+				],
 			});
 
-			expect(() => setSmartCompactConfig({ enabled: true })).toThrow(
-				/smartCompact 配置写盘失败：lock timeout/,
-			);
+			let message = "";
+			try {
+				setSmartCompactConfig({ enabled: true });
+			} catch (err) {
+				message = err instanceof Error ? err.message : String(err);
+			}
+			expect(message).toMatch(/写盘失败：.*lock timeout/);
+			expect(message).not.toMatch(/\[object Object\]/);
 		});
 	});
 
@@ -184,6 +201,32 @@ describe("config", () => {
 			mockReadFileSync.mockReturnValueOnce("not valid json");
 
 			expect(() => migrateLegacyConfig()).not.toThrow();
+		});
+
+		it("迁移写盘失败（errors 非空）→ 静默失败但 warn 含失败原因", () => {
+			const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+			mockReadFileSync.mockReturnValueOnce(JSON.stringify({ context: {} }));
+			mockExistsSync.mockReturnValueOnce(true);
+			mockReadFileSync.mockReturnValueOnce(JSON.stringify({ enabled: true }));
+			mockPatchSettingsSectionWithBackup.mockReturnValueOnce({
+				config: DEFAULT_CONFIG,
+				errors: [
+					{
+						section: "smartCompact",
+						key: "enabled",
+						expectedType: "boolean",
+						actualType: "string",
+						description: "migrate lock timeout",
+					},
+				],
+			});
+
+			expect(() => migrateLegacyConfig()).not.toThrow();
+			expect(warnSpy).toHaveBeenCalledTimes(1);
+			const warnText = warnSpy.mock.calls.map((a) => a.join(" ")).join(" ");
+			expect(warnText).toContain("migrate lock timeout");
+			expect(warnText).not.toContain("[object Object]");
+			warnSpy.mockRestore();
 		});
 
 		it("只迁移 DEFAULT_CONFIG 中定义的有效字段", () => {
