@@ -6,6 +6,8 @@
 
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 
+import { INTENT_SUMMARY_TOKEN_LIMIT } from "./prompts.js";
+
 // SDK session entry 类型（branchEntries 切片/压缩 entry 继承用，SDK 1.5.2+）
 export type { SessionEntry, CompactionEntry } from "@earendil-works/pi-coding-agent";
 
@@ -16,6 +18,9 @@ export interface SmartCompactConfig {
 
 	/** 意图总结使用的模型（空则用 session 默认模型） */
 	intentModel?: string;
+
+	/** Phase 1 意图总结输出 token 上限（有效区间 [200, 8000]，命令层校验拒绝越界值） */
+	intentSummaryMaxTokens: number;
 
 	/** 工具去留判断使用的模型（空则用 session 默认模型） */
 	filterModel?: string;
@@ -36,6 +41,7 @@ export interface SmartCompactConfig {
 export const DEFAULT_CONFIG: SmartCompactConfig = {
 	enabled: false,
 	intentModel: undefined,
+	intentSummaryMaxTokens: INTENT_SUMMARY_TOKEN_LIMIT,
 	filterModel: undefined,
 	thinkingTruncateChars: 500,
 	toolCallTruncateChars: 1000,

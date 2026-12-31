@@ -29,7 +29,7 @@ import {
 } from "./config.js";
 import { createLLMCaller } from "@pi-atelier/shared-utils/llm";
 import { estimateTokens } from "@pi-atelier/shared-utils";
-import type { PreparationData, SessionEntry, SmartCompactDetails } from "./types.js";
+import type { PreparationData, SessionEntry, SmartCompactConfig, SmartCompactDetails } from "./types.js";
 import { deriveCutPoint } from "./file-ops.js";
 import { LOG_PREVIEW_LENGTH } from "./types.js";
 
@@ -61,30 +61,60 @@ export default async function (pi: ExtensionAPI) {
 	});
 
 	// ─── /smart-compact-config 命令 ───
+	// 键 intent-tokens ↔ 配置字段 intentSummaryMaxTokens（意图总结 token 上限，有效区间 [200, 8000]，仅命令层校验）
 	pi.registerCommand("smart-compact-config", {
-		description: "查看/修改 smart-compact 配置（on|off）",
+		description: "查看/修改 smart-compact 配置（on|off|intent-tokens <N>）",
 		handler: async (args: string, ctx: ExtensionCommandContext) => {
-			const arg = args.trim().toLowerCase();
-			if (arg === "auto" || arg === "on" || arg === "true" || arg === "enable") {
-				try {
-					setSmartCompactConfig({ enabled: true });
-					ctx.ui.notify("smart-compact 自动接管已开启", "info");
-				} catch (err) {
-					const reason = err instanceof Error ? err.message : String(err);
-					ctx.ui.notify(`❌ ${reason}`, "error");
+			const usage = (config: SmartCompactConfig) =>
+				`当前状态: ${config.enabled ? "✅ 自动接管已开启" : "❌ 自动接管已关闭（仅手动 /smart-compact 触发）"}\n意图总结 token 上限 intentSummaryMaxTokens = ${config.intentSummaryMaxTokens}\n\n用法:\n  /smart-compact-config on                    — 开启自动接管\n  /smart-compact-config off                   — 关闭自动接管（仅手动 /smart-compact 触发）\n  /smart-compact-config intent-tokens <N>     — 设置意图总结 token 上限（[200, 8000] 内的正整数，下一次压缩即生效）\n  （兼容旧词：auto ≡ on，manual ≡ off）`;
+			const tokens = args.trim().split(/\s+/).filter(Boolean);
+			if (tokens.length === 0) {
+				// 无参：显示 enabled 状态 + intentSummaryMaxTokens 当前值 + 可设项清单
+				ctx.ui.notify(usage(getSmartCompactConfig()), "info");
+				return;
+			}
+			if (tokens.length === 1) {
+				// 单 token：落既有开关词表（向后兼容不变）
+				const arg = tokens[0].toLowerCase();
+				if (arg === "auto" || arg === "on" || arg === "true" || arg === "enable") {
+					try {
+						setSmartCompactConfig({ enabled: true });
+						ctx.ui.notify("smart-compact 自动接管已开启", "info");
+					} catch (err) {
+						const reason = err instanceof Error ? err.message : String(err);
+						ctx.ui.notify(`❌ ${reason}`, "error");
+					}
+				} else if (arg === "manual" || arg === "off" || arg === "false" || arg === "disable") {
+					try {
+						setSmartCompactConfig({ enabled: false });
+						ctx.ui.notify("smart-compact 自动接管已关闭（仅手动 /smart-compact 触发）", "info");
+					} catch (err) {
+						const reason = err instanceof Error ? err.message : String(err);
+						ctx.ui.notify(`❌ ${reason}`, "error");
+					}
+				} else {
+					// 未命中词表的单 token（含裸 intent-tokens 缺值）→ 报错并输出用法
+					ctx.ui.notify(`❌ 无法识别的参数: ${tokens[0]}\n\n${usage(getSmartCompactConfig())}`, "error");
 				}
-			} else if (arg === "manual" || arg === "off" || arg === "false" || arg === "disable") {
-				try {
-					setSmartCompactConfig({ enabled: false });
-					ctx.ui.notify("smart-compact 自动接管已关闭（仅手动 /smart-compact 触发）", "info");
-				} catch (err) {
-					const reason = err instanceof Error ? err.message : String(err);
-					ctx.ui.notify(`❌ ${reason}`, "error");
-				}
-			} else {
-				const config = getSmartCompactConfig();
-				const status = config.enabled ? "✅ 自动接管已开启" : "❌ 自动接管已关闭（仅手动 /smart-compact 触发）";
-				ctx.ui.notify(`${status}\n\n用法:\n  /smart-compact-config on   — 开启自动接管\n  /smart-compact-config off  — 关闭自动接管（仅手动 /smart-compact 触发）\n  （兼容旧词：auto ≡ on，manual ≡ off）`, "info");
+				return;
+			}
+			// 恰好两 token 且首 token 为 intent-tokens 才走设置；token 总数 ≠ 2（如 intent-tokens 后多传参数）与其余未知键报错并输出用法
+			if (tokens[0].toLowerCase() !== "intent-tokens" || tokens.length !== 2) {
+				ctx.ui.notify(`❌ 无法识别的参数: ${tokens.join(" ")}\n\n${usage(getSmartCompactConfig())}`, "error");
+				return;
+			}
+			// 数值校验：只接受纯十进制整数字面量（^\d+$，拒绝 1e3 / +1500 / 0x10 / 1500.0 等形态），区间 [200, 8000]
+			const n = Number(tokens[1]);
+			if (!/^\d+$/.test(tokens[1]) || !Number.isSafeInteger(n) || n < 200 || n > 8000) {
+				ctx.ui.notify(`❌ intent-tokens 需为 [200, 8000] 内的正整数，收到: ${tokens[1]}`, "error");
+				return;
+			}
+			try {
+				setSmartCompactConfig({ intentSummaryMaxTokens: n });
+				ctx.ui.notify(`✅ intentSummaryMaxTokens 已设为 ${n}，下一次压缩即生效，无需 /reload`, "info");
+			} catch (err) {
+				const reason = err instanceof Error ? err.message : String(err);
+				ctx.ui.notify(`❌ ${reason}`, "error");
 			}
 		},
 	});
@@ -135,11 +165,11 @@ export default async function (pi: ExtensionAPI) {
 				// 透传分支：切片无文本 → 意图 = 基线意图（details.intent 或兼容恢复），过同一截断上限；
 				// 不整体透传整份 summary（含清单/过渡语的老形态不原样续传）
 				intent = baselineIntent !== undefined
-					? truncateSummary(baselineIntent).summary
+					? truncateSummary(baselineIntent, config.intentSummaryMaxTokens).summary
 					: "(无上下文)";
 			} else {
 				// 凝结分支：基线意图（非整份 summary）作为上一轮凝结输入传给 LLM
-				intent = await summarizeIntent(nonToolText, baselineIntent, callLLM, signal);
+				intent = await summarizeIntent(nonToolText, baselineIntent, callLLM, signal, config.intentSummaryMaxTokens);
 			}
 			console.log(`[smart-compact] 意图: ${intent.slice(0, LOG_PREVIEW_LENGTH)}...`);
 

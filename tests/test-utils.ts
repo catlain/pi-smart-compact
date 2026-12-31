@@ -41,7 +41,7 @@ export function mkCompaction(id: string, summary: string, details?: Record<strin
 }
 
 /** 默认开启态配置（各事件用例 mockReturnValue 用） */
-export const ENABLED_CONFIG = { enabled: true, intentModel: "gpt-4", filterModel: "", filterBatchSize: 20, thinkingTruncateChars: 500, toolCallTruncateChars: 1000, toolResultTruncateChars: 2000 };
+export const ENABLED_CONFIG = { enabled: true, intentModel: "gpt-4", filterModel: "", filterBatchSize: 20, thinkingTruncateChars: 500, toolCallTruncateChars: 1000, toolResultTruncateChars: 2000, intentSummaryMaxTokens: 1000 };
 
 // ── vi.mock 工厂常量（vi.mock 是 per-file hoisting，工厂对象共享、声明各文件一行） ──
 
@@ -62,7 +62,7 @@ export const MOCK_TOOL_FILTER = {
 };
 
 export const MOCK_CONFIG = {
-	getSmartCompactConfig: vi.fn(() => ({ enabled: true, intentModel: "gpt-4", filterModel: undefined, thinkingTruncateChars: 500, toolCallTruncateChars: 1000, toolResultTruncateChars: 2000, filterBatchSize: 20 })),
+	getSmartCompactConfig: vi.fn(() => ({ enabled: true, intentModel: "gpt-4", filterModel: undefined, thinkingTruncateChars: 500, toolCallTruncateChars: 1000, toolResultTruncateChars: 2000, filterBatchSize: 20, intentSummaryMaxTokens: 1000 })),
 	setSmartCompactConfig: vi.fn(() => ({ enabled: true })),
 	migrateLegacyConfig: vi.fn(),
 };

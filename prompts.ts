@@ -5,8 +5,9 @@
 // ─── Phase 1: 意图总结 ───
 
 /**
- * Phase 1 输出 token 上限（design D1：默认 1000 tokens，实施期可调）。
- * 双重约束：作为 prompt 内的输出约束值传入（prompt 约束）+
+ * Phase 1 意图总结输出 token 上限的默认值（默认 1000 tokens），
+ * 经 SmartCompactConfig.intentSummaryMaxTokens 可配置（本常量即配置默认值单源）。
+ * 双重约束，两处消费点须同步：作为 prompt 内的输出约束值填充（INTENT_USER_PROMPT 的 {tokenLimit}）+
  * summarizeIntent 生成后按本值估算截断兜底（intent-extractor.ts truncateSummary）。
  */
 export const INTENT_SUMMARY_TOKEN_LIMIT = 1000;

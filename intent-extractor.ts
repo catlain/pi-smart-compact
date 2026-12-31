@@ -84,17 +84,20 @@ function extractTextFromContent(content: unknown): string {
  * 即产物二次校验（est(前缀) ≤ LIMIT 才放行）。cut 严格单调递减、
  * est("")=0 ≤ LIMIT 保证终止。发生截断时 console.warn 留痕一次。
  */
-export function truncateSummary(text: string): { summary: string; truncated: boolean } {
-	if (estimateTokens(text) <= INTENT_SUMMARY_TOKEN_LIMIT) {
+export function truncateSummary(
+	text: string,
+	maxTokens: number = INTENT_SUMMARY_TOKEN_LIMIT,
+): { summary: string; truncated: boolean } {
+	if (estimateTokens(text) <= maxTokens) {
 		return { summary: text, truncated: false };
 	}
-	// 初剪：全 ASCII 时 LIMIT*4 恰为上限预算，含 CJK 时偏大，仅作初剪
-	let cut = Math.min(text.length, INTENT_SUMMARY_TOKEN_LIMIT * 4);
+	// 初剪：全 ASCII 时 maxTokens*4 恰为上限预算，含 CJK 时偏大，仅作初剪
+	let cut = Math.min(text.length, maxTokens * 4);
 	// 边界优先：回退到初剪范围内最近的段/句边界（句末标点/换行）之后；无边界维持初剪点
 	const boundary = findBoundaryBefore(text, cut - 1);
 	if (boundary >= 0) cut = boundary + 1;
 	// 估算校验循环：产物仍超限则回退到更早边界；无边界可用时 10% 渐进收紧
-	while (estimateTokens(text.slice(0, cut)) > INTENT_SUMMARY_TOKEN_LIMIT) {
+	while (estimateTokens(text.slice(0, cut)) > maxTokens) {
 		// 产物末字符本身是边界时，回退搜索须越过它，保证 cut 严格递减（防死循环）
 		const skip = isBoundaryChar(text[cut - 1]) ? 2 : 1;
 		const earlier = findBoundaryBefore(text, cut - skip);
@@ -103,7 +106,7 @@ export function truncateSummary(text: string): { summary: string; truncated: boo
 	// 截断产物二次校验：出口时 est(前缀) ≤ LIMIT 已由循环条件保证，估算值仅留痕
 	const truncatedEstimate = estimateTokens(text.slice(0, cut));
 	console.warn(
-		`[smart-compact] 意图总结超限（估算 ${estimateTokens(text)} tokens > 上限 ${INTENT_SUMMARY_TOKEN_LIMIT}），已截断至 ${truncatedEstimate} tokens`,
+		`[smart-compact] 意图总结超限（估算 ${estimateTokens(text)} tokens > 上限 ${maxTokens}），已截断至 ${truncatedEstimate} tokens`,
 	);
 	return { summary: text.slice(0, cut), truncated: true };
 }
@@ -127,23 +130,24 @@ function findBoundaryBefore(text: string, from: number): number {
 }
 
 /**
- * 调用 LLM 生成意图总结（生成后按 INTENT_SUMMARY_TOKEN_LIMIT 估算截断兜底）
+ * 调用 LLM 生成意图总结（生成后按 maxTokens 估算截断兜底，上限经参数传入，默认 INTENT_SUMMARY_TOKEN_LIMIT）
  */
 export async function summarizeIntent(
 	conversation: string,
 	previousSummary: string | undefined,
 	callLLM: LLMCaller,
 	signal?: AbortSignal,
+	maxTokens: number = INTENT_SUMMARY_TOKEN_LIMIT,
 ): Promise<string> {
 	// 模板填充一律函数式替换：replacement 来自上一轮 LLM 摘要与会话文本，须按字面量进入 prompt。
 	// 字符串 replacement 会解释替换记号（$$ / $& / $` / $'），含 $'\r' 等 bash 写法时模板其余部分被注入填充位置。
 	const userPrompt = INTENT_USER_PROMPT
 		.replace("{previousSummary}", () => previousSummary ?? "(无)")
 		.replace("{conversation}", () => conversation)
-		.replace("{tokenLimit}", () => String(INTENT_SUMMARY_TOKEN_LIMIT));
+		.replace("{tokenLimit}", () => String(maxTokens));
 
 	const result = await callLLM(INTENT_SYSTEM_PROMPT, userPrompt, signal);
-	return truncateSummary(result.trim()).summary;
+	return truncateSummary(result.trim(), maxTokens).summary;
 }
 
 /**

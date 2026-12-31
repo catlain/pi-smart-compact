@@ -126,3 +126,52 @@ describe.each(CALIBERS)("summarizeIntent 生成后截断（R2③）—— %s", (
 		expect(result).toBe("正常总结。");
 	});
 });
+
+describe.each(CALIBERS)("配置后两处消费点同步变化（4.2：maxTokens=X）—— %s", ({ est }) => {
+	beforeEach(() => {
+		estimateImpl = est;
+	});
+	afterEach(() => {
+		vi.restoreAllMocks();
+	});
+
+	// X 取区间 [200, 8000] 内合法值（truncate 层不校验区间，取合法值贴近真实场景）；
+	// 口径数值本身不是被测对象（Design Note 陷阱条）——只验截断收敛随 X 同步变化
+	const X = 300;
+
+	it(`truncateSummary(text, ${X})：超限产物按 X 截断（估算 ≤ X）`, () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		// 3000 汉字：chars/4 口径 750 tokens、CJK 加权口径 2550 tokens——两口径下均超 X
+		const text = "很".repeat(3000);
+		const { summary, truncated } = truncateSummary(text, X);
+		expect(truncated).toBe(true);
+		expect(est(summary)).toBeLessThanOrEqual(X);
+		expect(text.startsWith(summary)).toBe(true);
+		// 截断留痕含上限值 X
+		expect(warn).toHaveBeenCalledTimes(1);
+		expect(warn.mock.calls[0][0]).toContain(String(X));
+	});
+
+	it(`truncateSummary(text, 足够大值)：truncated=false 原样返回`, () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		// 3000 汉字：chars/4 口径 750、CJK 加权口径 2550——均远低于 99999
+		const text = "很".repeat(3000);
+		const { summary, truncated } = truncateSummary(text, 99999);
+		expect(truncated).toBe(false);
+		expect(summary).toBe(text);
+		expect(warn).not.toHaveBeenCalled();
+	});
+
+	it(`summarizeIntent(…, ${X})：{tokenLimit} 填充 X 且截断兜底按 X 执行`, async () => {
+		vi.spyOn(console, "warn").mockImplementation(() => {});
+		const raw = "很".repeat(6000); // 两口径下均远超 X
+		const callLLM = vi.fn().mockResolvedValue(raw);
+		const result = await summarizeIntent("对话", undefined, callLLM as any, undefined, X);
+		// 同步变化断言①：prompt 模板 {tokenLimit} 填充 X
+		const userPrompt = callLLM.mock.calls[0][1] as string;
+		expect(userPrompt).toContain(String(X));
+		// 同步变化断言②：生成产物截断兜底按 X 执行（估算 ≤ X）
+		expect(est(result)).toBeLessThanOrEqual(X);
+		expect(raw.startsWith(result)).toBe(true);
+	});
+});

@@ -23,7 +23,7 @@ vi.mock("../tool-filter.js", () => ({
 	]),
 }));
 vi.mock("../config.js", () => ({
-	getSmartCompactConfig: vi.fn(() => ({ enabled: true, intentModel: "gpt-4", filterModel: undefined, thinkingTruncateChars: 500, toolCallTruncateChars: 1000, toolResultTruncateChars: 2000, filterBatchSize: 20 })),
+	getSmartCompactConfig: vi.fn(() => ({ enabled: true, intentModel: "gpt-4", filterModel: undefined, thinkingTruncateChars: 500, toolCallTruncateChars: 1000, toolResultTruncateChars: 2000, filterBatchSize: 20, intentSummaryMaxTokens: 1000 })),
 	setSmartCompactConfig: vi.fn(() => ({ enabled: true })),
 	migrateLegacyConfig: vi.fn(),
 }));
@@ -37,7 +37,7 @@ vi.mock("../manifest.js", () => ({
 }));
 
 import { getSmartCompactConfig } from "../config.js";
-import { extractNonToolText, summarizeIntent, extractIntentFromLegacySummary } from "../intent-extractor.js";
+import { extractNonToolText, summarizeIntent, truncateSummary, extractIntentFromLegacySummary } from "../intent-extractor.js";
 import { collectToolPairs } from "../tool-filter.js";
 import { TAIL_TRANSITION_TEXT } from "../prompts.js";
 import { mkCtx, mkPi, loadExtension, mkEntry, mkCompaction, ENABLED_CONFIG, MOCK_INTENT_EXTRACTOR, MOCK_TOOL_FILTER, MOCK_CONFIG, MOCK_LLM, MOCK_MANIFEST } from "./test-utils.js";
@@ -95,8 +95,8 @@ describe("session_before_compact 事件 — Phase 1", () => {
 			expect.arrayContaining([expect.objectContaining({ type: "message" })]),
 			expect.anything(),
 		);
-		// 3.3：无旧 summary 时凝结输入为 undefined
-		expect(summarizeIntent).toHaveBeenCalledWith(expect.anything(), undefined, expect.anything(), undefined);
+		// 3.3：无旧 summary 时凝结输入为 undefined；第 5 参 = 本次读盘得到的意图上限（4.5 钉具体值）
+		expect(summarizeIntent).toHaveBeenCalledWith(expect.anything(), undefined, expect.anything(), undefined, 1000);
 		expect(result.compaction).toBeDefined();
 		// D1：切点 = 保留集最早 messageIndex 所在 entry（不再透传 prep.firstKeptEntryId）
 		expect(result.compaction.firstKeptEntryId).toBe("e2");
@@ -149,7 +149,7 @@ describe("session_before_compact 事件 — Phase 1", () => {
 			signal: undefined,
 		}, mkCtx());
 
-		expect(summarizeIntent).toHaveBeenCalledWith(expect.anything(), "上轮独立意图", expect.anything(), undefined);
+		expect(summarizeIntent).toHaveBeenCalledWith(expect.anything(), "上轮独立意图", expect.anything(), undefined, 1000);
 	});
 
 	it("旧条目（无 details.intent）凝结输入 = 兼容恢复的意图（首个 ## Files Tracked 之前，非整份 summary）", async () => {
@@ -168,7 +168,7 @@ describe("session_before_compact 事件 — Phase 1", () => {
 
 		// D2 兼容路径：旧 summary 在首个标记处截断（其后全部舍弃）→ 凝结输入 = 恢复的意图
 		expect(extractIntentFromLegacySummary).toHaveBeenCalledWith(legacy);
-		expect(summarizeIntent).toHaveBeenCalledWith(expect.anything(), "旧意图文本", expect.anything(), undefined);
+		expect(summarizeIntent).toHaveBeenCalledWith(expect.anything(), "旧意图文本", expect.anything(), undefined, 1000);
 	});
 
 	it("compaction entry 不混入 Phase 1 输入（切片生效）", async () => {
@@ -186,5 +186,46 @@ describe("session_before_compact 事件 — Phase 1", () => {
 		expect(arg).toHaveLength(1);
 		expect(arg[0].type).toBe("message");
 		expect(arg[0].type).not.toBe("compaction");
+	});
+
+	it("透传分支过同一上限：truncateSummary 第 2 参 = config.intentSummaryMaxTokens（4.2 两处消费点同步变化）", async () => {
+		vi.mocked(getSmartCompactConfig).mockReturnValue(ENABLED_CONFIG as any);
+		vi.mocked(extractNonToolText).mockReturnValue("   ");
+		const pi = mkPi();
+		await loadExtension(pi);
+		const handler = (pi as any)._handlers["session_before_compact"];
+		await handler({
+			preparation: { messagesToSummarize: [{ role: "user", content: "hello" }], tokensBefore: 5000, firstKeptEntryId: "entry1" },
+			branchEntries: [mkCompaction("c0", "之前的总结", { intent: "上轮基线意图" }), mkEntry("e1", { role: "user", content: "hello" })],
+			signal: undefined,
+		}, mkCtx());
+
+		// 透传分支与 LLM 路径过同一上限：第 2 参显式为 mock 配置中的上限值（非 undefined 兑底）
+		expect(truncateSummary).toHaveBeenCalledWith("上轮基线意图", 1000);
+		expect(summarizeIntent).not.toHaveBeenCalled(); // 无文本不调 LLM（透传路径）
+	});
+
+	it("配置变更不重载生效：同一进程两次压缩分别按 1000 / 1500 执行（4.4 事件处理器内读盘守护）", async () => {
+		const cfg1000 = { ...ENABLED_CONFIG, intentSummaryMaxTokens: 1000 };
+		const cfg1500 = { ...ENABLED_CONFIG, intentSummaryMaxTokens: 1500 };
+		// Once 序列模拟「第一次压缩后改配置」：若实现改为模块顶层读取，两次调用拿同一值 → 本用例红
+		vi.mocked(getSmartCompactConfig).mockReturnValueOnce(cfg1000 as any).mockReturnValueOnce(cfg1500 as any);
+		// 前序透传用例的 mockReturnValue 泄漏（clearAllMocks 不清 implementation）——显式重设非空文本确保走凝结分支
+		vi.mocked(extractNonToolText).mockReturnValue("user asked about foo");
+		const pi = mkPi();
+		await loadExtension(pi);
+		const handler = (pi as any)._handlers["session_before_compact"];
+		const evt = {
+			preparation: { messagesToSummarize: [{ role: "user", content: "hello" }], tokensBefore: 5000, firstKeptEntryId: "entry1" },
+			branchEntries: [mkEntry("e1", { role: "user", content: "hello" })],
+			signal: undefined,
+		};
+		await handler(evt, mkCtx());
+		await handler(evt, mkCtx());
+
+		expect(summarizeIntent).toHaveBeenCalledTimes(2);
+		// 第 5 参 = 本次压缩读盘得到的意图上限：第一次 1000、第二次 1500
+		expect(vi.mocked(summarizeIntent).mock.calls[0][4]).toBe(1000);
+		expect(vi.mocked(summarizeIntent).mock.calls[1][4]).toBe(1500);
 	});
 });
